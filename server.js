@@ -454,8 +454,15 @@ function exportProject(slug) {
     const first = project.scenes.find((scene) => scene.name === project.startScene) || project.scenes[0];
     const size = first ? { width: first.width, height: first.height } : { width: 1280, height: 720 };
 
+    const missing = [];
     for (const file of listFiles(path.join(directory, 'assets'), ASSET_FILE)) {
-        copyIfChanged(path.join(directory, 'assets', file), path.join(out, 'assets', file));
+        const from = path.join(directory, 'assets', file);
+        if(!fs.existsSync(from)) {
+            missing.push(file);
+            continue;
+        }
+
+        copyIfChanged(from, path.join(out, 'assets', file));
     }
     copyIfChanged(path.join(PUBLIC_DIR, 'vendor', 'phaser.min.js'), path.join(out, 'lib', 'phaser.min.js'));
     fs.writeFileSync(path.join(out, 'main.js'), compileMain(project, project.scenes, size));
@@ -467,7 +474,7 @@ function exportProject(slug) {
         fs.renameSync(path.join(out, 'scenes', file), path.join(out, 'scenes', file + '.removed'));
     }
 
-    return { folder: out, scenes: project.scenes.map((scene) => 'scenes/' + className(scene.name) + '.js') };
+    return { folder: out, scenes: project.scenes.map((scene) => 'scenes/' + className(scene.name) + '.js'), missing };
 }
 
 function readBody(request) {

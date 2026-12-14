@@ -1001,6 +1001,8 @@ Object.assign(editor, {
                 this.setStatus(`Saved · ${built.scenes.join(', ')} updated`, 'ok');
             }
 
+            this.warnMissing(built.missing);
+
             return built;
         } catch (error) {
             this.setStatus('Save failed: ' + error.message, 'error');
@@ -1008,9 +1010,17 @@ Object.assign(editor, {
         }
     },
 
+    warnMissing(files) {
+        if(!files.length) {
+            return;
+        }
+
+        this.setStatus(`Exported without ${files.length} asset${files.length === 1 ? '' : 's'} that can't be read: ${files.join(', ')}`, 'error');
+    },
+
     async exportGame(silent = false) {
         const result = await this.saveAll(true);
-        if (result && !silent) {
+        if (result && !silent && !result.missing.length) {
             this.setStatus('Exported a Phaser 3 game to ' + result.folder, 'ok');
         }
 
