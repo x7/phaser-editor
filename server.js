@@ -16,6 +16,7 @@ const MAX_BODY = 30 * 1024 * 1024;
 const SIZE_LIMIT = 8192;
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
 const ASSET_FILE = /\.(png|jpe?g|gif|webp|json)$/i;
+const UNSAFE_NAME = /[\x00-\x1f\\:*?"<>|#%]+/g;
 const SCENE_NAME = /^[A-Za-z_$][\w$]*$/;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
 const TYPES = {
@@ -640,7 +641,7 @@ async function sceneCode({ request, ctx }) {
 }
 
 async function uploadAsset({ request, url, ctx }) {
-    const name = path.basename(url.searchParams.get('name') || '').replace(/[^\w.\- ]+/g, '_');
+    const name = path.basename(url.searchParams.get('name') || '').replace(UNSAFE_NAME, '_');
     if (!ASSET_FILE.test(name)) {
         throw httpError(400, 'only png, jpg, gif and webp images, and atlas .json files');
     }
