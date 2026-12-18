@@ -313,11 +313,24 @@ function dataValue(text) {
         return value;
     }
 
-    if(value !== '' && Number.isFinite(Number(value))) {
+    if(isPlainNumber(value)) {
         return String(Number(value));
     }
 
     return js(String(text ?? ''));
+}
+
+function isPlainNumber(value) {
+    if(!/^[-+]?(0|[1-9]\d*)?(\.\d+)?(e[-+]?\d+)?$/i.test(value) || !/\d/.test(value)) {
+        return false;
+    }
+
+    const number = Number(value);
+    if(!Number.isFinite(number)) {
+        return false;
+    }
+
+    return !Number.isInteger(number) || Number.isSafeInteger(number);
 }
 
 function dataLines(object, v) {
