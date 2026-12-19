@@ -135,8 +135,19 @@ function drawText(ctx, object) {
     });
 }
 
+// Phaser flips a texture inside its own box, so the image stays where it was whatever the origin
+function flipInPlace(ctx, object, left, top, width, height) {
+    if(!object.flipX && !object.flipY) {
+        return;
+    }
+
+    ctx.translate(left + width / 2, top + height / 2);
+    ctx.scale(object.flipX ? -1 : 1, object.flipY ? -1 : 1);
+    ctx.translate(-(left + width / 2), -(top + height / 2));
+}
+
 function drawImage(ctx, object, image) {
-    ctx.scale((object.scaleX ?? 1) * (object.flipX ? -1 : 1), (object.scaleY ?? 1) * (object.flipY ? -1 : 1));
+    ctx.scale(object.scaleX ?? 1, object.scaleY ?? 1);
     if (!image) {
         ctx.fillStyle = 'rgba(150, 150, 165, 0.35)';
         ctx.fillRect(-20, -20, 40, 40);
@@ -153,7 +164,10 @@ function drawImage(ctx, object, image) {
         return;
     }
 
-    ctx.drawImage(image, -image.width * (object.originX ?? 0.5), -image.height * (object.originY ?? 0.5));
+    const left = -image.width * (object.originX ?? 0.5);
+    const top = -image.height * (object.originY ?? 0.5);
+    flipInPlace(ctx, object, left, top, image.width, image.height);
+    ctx.drawImage(image, left, top);
 }
 
 function drawTiles(ctx, object, image) {
@@ -162,6 +176,7 @@ function drawTiles(ctx, object, image) {
     const tsy = object.tileScaleY ?? 1;
     pattern.setTransform(new DOMMatrix().scale(tsx, tsy).translate(-(object.tilePositionX || 0), -(object.tilePositionY || 0)));
     ctx.translate(-object.width * (object.originX ?? 0.5), -object.height * (object.originY ?? 0.5));
+    flipInPlace(ctx, object, 0, 0, object.width, object.height);
     ctx.fillStyle = pattern;
     ctx.fillRect(0, 0, object.width, object.height);
 }
