@@ -7,7 +7,7 @@ const { compileScene, compileMain, compileIndex, className, DEFAULT_SETTINGS } =
 const { listTemplates, buildTemplate } = require('./templates');
 const { listAtlases } = require('./atlases');
 const { isPhaserEditorScene, convertPhaserScene } = require('./phaser-import');
-const { slugify, emptyScene, DEFAULT_BACKGROUND, sceneKey, keyOwner } = require('./public/js/shared.js');
+const { slugify, emptyScene, DEFAULT_BACKGROUND, sceneKey, keyOwner, sceneNamed } = require('./public/js/shared.js');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PROJECTS_DIR = path.join(__dirname, 'projects');
@@ -340,9 +340,9 @@ function sceneMetaFrom(name, scene) {
 }
 
 function sceneNameFor(project, base = 'Level') {
-    const names = new Set(project.scenes.flatMap((scene) => [scene.name, sceneKey(scene)]));
+    const names = new Set(project.scenes.flatMap((scene) => [scene.name.toLowerCase(), sceneKey(scene)]));
 
-    return uniqueName(base, (name) => names.has(name));
+    return uniqueName(base, (name) => names.has(name) || names.has(name.toLowerCase()));
 }
 
 function createProject(name, body) {
@@ -403,7 +403,14 @@ function sceneFiles(directory, name) {
 
 function applySceneChanges(directory, project, incoming) {
     const before = new Set(project.scenes.map((scene) => scene.name));
+    incoming.forEach((scene) => checkSceneName(scene.name));
     const renamed = incoming.filter((scene) => scene.previousName && scene.previousName !== scene.name && before.has(scene.previousName));
+    for(const scene of renamed) {
+        const clash = sceneNamed(incoming.filter((item) => item !== scene), scene.name);
+        if(clash) {
+            throw httpError(409, 'a scene named ' + clash.name + ' already exists');
+        }
+    }
     for(const scene of renamed) {
         const to = sceneFiles(directory, scene.name);
         sceneFiles(directory, scene.previousName).forEach((from, idx) => renameIfExists(from, to[idx]));
@@ -611,8 +618,9 @@ async function addScene({ request, ctx }) {
 
     const template = sceneTemplate(body);
     const sceneName = body.name ? className(body.name) : sceneNameFor(project);
-    if (project.scenes.some((scene) => scene.name === sceneName)) {
-        throw httpError(409, 'a scene named ' + sceneName + ' already exists');
+    const taken = sceneNamed(project.scenes, sceneName);
+    if (taken) {
+        throw httpError(409, 'a scene named ' + taken.name + ' already exists');
     }
 
     const owner = keyOwner(project.scenes, sceneName);

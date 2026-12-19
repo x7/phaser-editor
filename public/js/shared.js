@@ -30,6 +30,13 @@ export function keyOwner(scenes, key, except) {
     return scenes.find((scene) => scene.name !== except && sceneKey(scene) === key) || null;
 }
 
+// Level2 and LEVEL2 are the same file on Windows and macOS, so scene names clash whatever their case
+export function sceneNamed(scenes, name, except) {
+    const wanted = String(name).toLowerCase();
+
+    return scenes.find((scene) => scene.name !== except && scene.name.toLowerCase() === wanted) || null;
+}
+
 // js keywords plus everything Phaser.Scene already uses, a this.time or this.events field would replace the scene's own
 const RESERVED = new Set(['points', 'this', 'class', 'const', 'let', 'var', 'new', 'function', 'return', 'scene',
     'default', 'delete', 'in', 'of', 'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'break', 'continue', 'try',

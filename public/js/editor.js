@@ -5,7 +5,7 @@ import { renderOutline } from './outline.js';
 import { inspector } from './inspector.js';
 import { prefs, onPrefs, prefsSections, resetPrefs, setPref, formControls, THEMES } from './prefs.js';
 import { SHORTCUTS, shortcutTable } from './shortcuts.js';
-import { SCENE_SIZES, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, className, emptyScene, keyOwner, SCENE_ACTIONS } from './shared.js';
+import { SCENE_SIZES, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, className, emptyScene, keyOwner, sceneNamed, SCENE_ACTIONS } from './shared.js';
 import { frameCanvas, resetFrames } from './frames.js';
 import { docs, highlight, openDoc, showScene, closeDoc, refreshDocs, flushWrites, DOC_ICONS } from './docs.js';
 
@@ -353,8 +353,9 @@ Object.assign(editor, {
         if (!String(wanted || '').trim() || next === name) {
             return false;
         }
-        if (this.sceneMeta(next)) {
-            this.setStatus('A scene named ' + next + ' already exists', 'error');
+        const taken = sceneNamed(this.project.scenes, next, name);
+        if (taken) {
+            this.setStatus('A scene named ' + taken.name + ' already exists', 'error');
             return false;
         }
 
