@@ -58,6 +58,11 @@ function toParent(offset, x, y) {
     return rotate(x * offset.scaleX, y * offset.scaleY, offset.angle);
 }
 
+// a group mirrored on one axis turns its children the other way
+function turn(offset, angle) {
+    return offset.angle + (offset.scaleX * offset.scaleY < 0 ? -angle : angle);
+}
+
 function common(object, offset) {
     const pos = toParent(offset, object.x ?? 0, object.y ?? 0);
 
@@ -65,7 +70,7 @@ function common(object, offset) {
         name: object.label || object.type,
         x: offset.x + pos.x,
         y: offset.y + pos.y,
-        angle: (object.angle ?? 0) + offset.angle,
+        angle: turn(offset, object.angle ?? 0),
         alpha: (object.alpha ?? 1) * offset.alpha,
         visible: (object.visible ?? true) && offset.visible,
         scope: SCOPES[object.scope] || 'local',
@@ -292,7 +297,7 @@ function childOffset(parent, group) {
     return {
         x: parent.x + pos.x,
         y: parent.y + pos.y,
-        angle: parent.angle + (group.angle ?? 0),
+        angle: turn(parent, group.angle ?? 0),
         scaleX: parent.scaleX * (group.scaleX ?? 1),
         scaleY: parent.scaleY * (group.scaleY ?? 1),
         alpha: parent.alpha * (group.alpha ?? 1),
