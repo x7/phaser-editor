@@ -613,7 +613,7 @@ Object.assign(editor, {
 
     addImage(asset, x, y, frame) {
         const name = (frame || asset).replace(/^assets\//, '').replace(/\.\w+$/, '').split('/').pop();
-        this.createObject('image', Math.round(x), Math.round(y), { asset, ...(frame ? { frame } : {}), name: this.uniqueName(name || 'image') });
+        return this.createObject('image', Math.round(x), Math.round(y), { asset, ...(frame ? { frame } : {}), name: this.uniqueName(name || 'image') });
     },
 
     async loadAssets() {
@@ -1071,27 +1071,30 @@ Object.assign(editor, {
     },
 
     async uploadFiles(files, dropPoint) {
-        let last = null;
-        const replaced = [];
+        const uploaded = [];
         for (const file of files) {
             if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type) && !/\.json$/i.test(file.name)) {
                 this.setStatus(file.name + ' is not an image (png, jpg, gif, webp) or an atlas .json', 'error');
                 continue;
             }
             try {
-                last = await api.request('POST', projectUrl() + '/assets?name=' + encodeURIComponent(file.name), file);
-                replaced.push(last.url);
+                const result = await api.request('POST', projectUrl() + '/assets?name=' + encodeURIComponent(file.name), file);
+                uploaded.push(result.url);
             } catch (error) {
                 this.setStatus('Upload failed: ' + error.message, 'error');
             }
         }
         await this.loadAssets();
-        this.forgetReplaced(replaced);
-        if (last && dropPoint && !/\.json$/i.test(last.url)) {
-            this.addImage(last.url, dropPoint.x, dropPoint.y);
+        this.forgetReplaced(uploaded);
+        // every dropped image lands in the scene, an atlas and its page image only go to Blocks
+        const images = [...new Set(uploaded)].filter((url) => this.assets.some((asset) => asset.url === url));
+        if (dropPoint && images.length) {
+            const step = prefs().pasteOffset ?? 10;
+            const ids = images.map((url, idx) => this.addImage(url, dropPoint.x + idx * step, dropPoint.y + idx * step).id);
+            this.selectObjects(ids);
             return;
         }
-        if (last) {
+        if (uploaded.length) {
             this.setStatus('Added - drag a block into the scene to place it', 'ok');
         }
     },
