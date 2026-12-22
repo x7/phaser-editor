@@ -29,6 +29,35 @@ function pagesOf(data) {
     return null;
 }
 
+// assets are kept in one flat folder, so a page written as sprites/heroes-0.png is assets/heroes-0.png
+function pageFile(image) {
+    return String(image).split(/[\\/]/).pop();
+}
+
+// Phaser loads a multiatlas's pages from the path plus each page's own name, so a page named with a folder
+// has to lose it or the game asks for a file that isn't there. Returns null when nothing needs changing.
+function flatMultiatlas(text) {
+    let data = null;
+    try {
+        data = JSON.parse(text);
+    } catch (error) {
+        return null;
+    }
+    if (!data || !Array.isArray(data.textures)) {
+        return null;
+    }
+    let changed = false;
+    for (const page of data.textures) {
+        for (const key of ['image', 'normalMap'].filter((item) => page && typeof page[item] === 'string')) {
+            const file = pageFile(page[key]);
+            changed = changed || file !== page[key];
+            page[key] = file;
+        }
+    }
+
+    return changed ? JSON.stringify(data) : null;
+}
+
 function readAtlas(directory, file) {
     let data = null;
     try {
@@ -40,7 +69,7 @@ function readAtlas(directory, file) {
     if (!found) {
         return null;
     }
-    const pages = found.pages.map((page) => ({ ...page, url: 'assets/' + path.basename(page.image) }));
+    const pages = found.pages.map((page) => ({ ...page, url: 'assets/' + pageFile(page.image) }));
     const frames = pages.flatMap((page) => page.frames.map((frame) => ({ ...frame, image: page.url })));
 
     return {
@@ -48,7 +77,7 @@ function readAtlas(directory, file) {
         url: 'assets/' + file,
         kind: found.kind,
         images: pages.map((page) => page.url),
-        missing: pages.map((page) => page.url).filter((url) => !fs.existsSync(path.join(directory, path.basename(url)))),
+        missing: pages.map((page) => page.url).filter((url) => !fs.existsSync(path.join(directory, pageFile(url)))),
         frames,
     };
 }
@@ -61,4 +90,4 @@ function listAtlases(directory) {
     return fs.readdirSync(directory).filter((file) => /\.json$/i.test(file)).sort().map((file) => readAtlas(directory, file)).filter(Boolean);
 }
 
-module.exports = { listAtlases };
+module.exports = { listAtlases, flatMultiatlas };

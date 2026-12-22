@@ -5,7 +5,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { compileScene, compileMain, compileIndex, className, DEFAULT_SETTINGS } = require('./compiler');
 const { listTemplates, buildTemplate } = require('./templates');
-const { listAtlases } = require('./atlases');
+const { listAtlases, flatMultiatlas } = require('./atlases');
 const { isPhaserEditorScene, convertPhaserScene } = require('./phaser-import');
 const { slugify, emptyScene, DEFAULT_BACKGROUND, sceneKey, keyOwner, sceneNamed } = require('./public/js/shared.js');
 
@@ -107,6 +107,12 @@ function copyIfChanged(from, to) {
     }
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
+}
+
+function writeIfChanged(file, text) {
+    if (readIfExists(file) !== text) {
+        writeFile(file, text);
+    }
 }
 
 function renameIfExists(from, to) {
@@ -470,6 +476,12 @@ function exportProject(slug) {
             continue;
         }
 
+        const flat = /\.json$/i.test(file) && flatMultiatlas(fs.readFileSync(from, 'utf8'));
+        if(flat) {
+            writeIfChanged(path.join(out, 'assets', file), flat);
+            continue;
+        }
+
         copyIfChanged(from, path.join(out, 'assets', file));
     }
     copyIfChanged(path.join(PUBLIC_DIR, 'vendor', 'phaser.min.js'), path.join(out, 'lib', 'phaser.min.js'));
@@ -804,7 +816,16 @@ async function handle(request, response) {
         return handleApi(request, response, parts, url);
     }
     if (parts[0] === 'projects' && parts.length >= 2) {
-        return sendFile(response, inside(projectDirectory(parts[1]), parts.slice(2).join('/') || 'export/index.html'));
+        const file = inside(projectDirectory(parts[1]), parts.slice(2).join('/') || 'export/index.html');
+        const flat = parts[2] === 'assets' && /\.json$/i.test(file) && fs.existsSync(file) && fs.statSync(file).isFile() && flatMultiatlas(fs.readFileSync(file, 'utf8'));
+        if (flat) {
+            response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+            response.end(flat);
+
+            return;
+        }
+
+        return sendFile(response, file);
     }
     if (url.pathname === '/' || url.pathname === '/index.html') {
         return sendFile(response, path.join(PUBLIC_DIR, 'index.html'));
