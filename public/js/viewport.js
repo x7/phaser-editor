@@ -956,7 +956,7 @@ export class Viewport {
     pressObject(object, world) {
         const selection = this.editor.selection;
         if (selection && selection.kind === 'objects' && selection.ids.includes(object.id)) {
-            this.startGroupMove(selection.ids, world);
+            this.startGroupMove(selection.ids, world, object.id);
             return;
         }
         const target = { kind: 'object', id: object.id };
@@ -984,7 +984,8 @@ export class Viewport {
         };
     }
 
-    startGroupMove(ids, world) {
+    // the grabbed object snaps to the grid and the rest move by the same amount, so the group keeps its layout
+    startGroupMove(ids, world, grabbed) {
         const starts = new Map();
         for (const id of ids) {
             const object = this.editor.objectById(id);
@@ -992,7 +993,8 @@ export class Viewport {
                 starts.set(id, { x: object.x, y: object.y });
             }
         }
-        this.drag = { kind: 'group', starts, startWorld: world, before: this.editor.snapshot(), moved: false };
+        const lead = starts.get(grabbed) || starts.values().next().value;
+        this.drag = { kind: 'group', starts, lead, startWorld: world, before: this.editor.snapshot(), moved: false };
     }
 
     onPointerMove(pointer) {
@@ -1024,9 +1026,15 @@ export class Viewport {
             if (pointer.event.shiftKey) {
                 [dx, dy] = lockAxis(dx, dy);
             }
+            if (!drag.lead) {
+                return;
+            }
+            const stepX = this.snap(drag.lead.x + dx, pointer.event) - drag.lead.x;
+            const stepY = this.snap(drag.lead.y + dy, pointer.event) - drag.lead.y;
+            const tidy = (value) => Math.round(value * 1e6) / 1e6;
             const values = new Map();
             for (const [id, start] of drag.starts) {
-                values.set(id, { x: this.snap(start.x + dx, pointer.event), y: this.snap(start.y + dy, pointer.event) });
+                values.set(id, { x: tidy(start.x + stepX), y: tidy(start.y + stepY) });
             }
             drag.moved = true;
             this.editor.setObjectsValuesLive(values);
