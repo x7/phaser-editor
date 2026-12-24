@@ -61,21 +61,40 @@ function guides(depth) {
     return h('span', { class: 'guides' }, Array.from({ length: depth }, () => h('span', { class: 'guide' })));
 }
 
-function startRename(row, object) {
-    const name = row.querySelector('.name');
+function startRename(object) {
+    // selecting an object redraws the rows, so the one that was clicked may be gone by now
+    const name = [...$('#outline').children].find((row) => row.dataset.id === object.id)?.querySelector('.name');
+    if (!name) {
+        return;
+    }
     const input = h('input', { class: 'rename', value: object.name, spellcheck: 'false' });
     name.replaceWith(input);
     input.focus();
     input.select();
     let done = false;
+    let pressed = false;
     const finish = (save) => {
         if (done) {
             return;
         }
         done = true;
-        if (!save || !editor.renameObject(object, input.value)) {
+        $('#outline').removeEventListener('pointerdown', press);
+        // the outline doesn't redraw while the field is there
+        const value = input.value;
+        input.replaceWith(name);
+        if (!save || !editor.renameObject(object, value)) {
             renderOutline(true);
         }
+    };
+    // a click or drag on another row has to land before the rows get redrawn
+    const release = () => setTimeout(() => finish(true), 0);
+    const press = (event) => {
+        if (event.target === input) {
+            return;
+        }
+        pressed = true;
+        window.addEventListener('pointerup', release, { once: true });
+        window.addEventListener('dragend', release, { once: true });
     };
     input.addEventListener('keydown', (event) => {
         event.stopPropagation();
@@ -86,7 +105,12 @@ function startRename(row, object) {
             finish(false);
         }
     });
-    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('blur', () => {
+        if (!pressed) {
+            finish(true);
+        }
+    });
+    $('#outline').addEventListener('pointerdown', press);
 }
 
 function bindReorder(row, object) {
@@ -133,9 +157,10 @@ function objectRow(object) {
     const faded = isHidden(object);
     const row = h('div', {
         class: 'row object-row' + (selectionIncludes(editor.selection, target) ? ' selected' : '') + (faded ? ' dim' : ''),
+        'data-id': object.id,
         draggable: 'true',
         onclick: (event) => (event.shiftKey || event.ctrlKey ? editor.toggleObjectSelection(object.id) : editor.select(target)),
-        ondblclick: () => startRename(row, object),
+        ondblclick: () => startRename(object),
     },
     guides(1), h('span', { class: 'twisty' }),
     objectPic(object),
@@ -150,7 +175,7 @@ function objectRow(object) {
         if (!selectionIncludes(editor.selection, target)) {
             editor.select(target);
         }
-        contextMenu(event.clientX, event.clientY, [{ label: 'Rename', shortcut: 'Dbl-click', run: () => startRename(row, object) }, '-', ...editor.objectMenuItems()]);
+        contextMenu(event.clientX, event.clientY, [{ label: 'Rename', shortcut: 'Dbl-click', run: () => startRename(object) }, '-', ...editor.objectMenuItems()]);
     });
     bindReorder(row, object);
 
