@@ -555,7 +555,11 @@ function sceneAction(rule, sceneNames) {
         return null;
     }
 
-    return `this.scene.${SCENE_ACTIONS[rule.action]}(${js(sceneNames.get(rule.value))})`;
+    const key = js(sceneNames.get(rule.value));
+    const call = `this.scene.${SCENE_ACTIONS[rule.action]}(${key})`;
+
+    // Phaser draws scenes in the order main.js lists them, so launch alone can open one behind this scene
+    return rule.action === 'launch' ? `${call}.bringToTop(${key})` : call;
 }
 
 function compileAction(rule, target, sceneNames) {
