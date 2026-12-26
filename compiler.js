@@ -399,6 +399,15 @@ function bodyLines(object, v) {
     return ret;
 }
 
+// Phaser's own world is the size of the game, which stops bodies short in a bigger scene
+function worldEdgeLines(doc, scene) {
+    if(!doc.objects.some((object) => object.body === 'dynamic' && object.worldBounds)) {
+        return [];
+    }
+
+    return ['', '// physics: the world edges are the edges of the scene', `this.physics.world.setBounds(0, 0, ${num(scene.width)}, ${num(scene.height)});`];
+}
+
 function colliderLines(dynamicBodies, staticBodies) {
     const ret = [];
     if (dynamicBodies.length && staticBodies.length) {
@@ -479,6 +488,10 @@ function compileScene(project, scene, doc, previous, atlases = {}) {
     const staticBodies = [];
     const dynamicBodies = [];
     const physics = settings.physics === 'arcade';
+    if(physics) {
+        create.push(...worldEdgeLines(doc, scene));
+    }
+
     for (const object of doc.objects) {
         const v = vars.get(object.id);
         if (object.type === 'point') {
