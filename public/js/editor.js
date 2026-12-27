@@ -654,12 +654,56 @@ Object.assign(editor, {
         this.select(null);
     },
 
-    insertCopies(objects, label, offset = prefs().pasteOffset ?? 10) {
+    // the interactions and lists these objects are part of, kept apart from the objects in the scene
+    linksOf(objects) {
+        const ids = new Set(objects.map((object) => object.id));
+        const has = (end) => Boolean(end) && end.kind === 'object' && ids.has(end.ref);
+
+        return {
+            scene: this.active,
+            rules: this.doc.interactions.filter((rule) => has(rule.source) || has(rule.target)),
+            lists: this.doc.lists.map((list) => ({ id: list.id, objects: list.objects.filter((id) => ids.has(id)) })).filter((list) => list.objects.length),
+        };
+    },
+
+    copyLinks(doc, links, copies) {
+        const sameScene = links.scene === this.active;
+        for (const source of links.rules) {
+            const rule = JSON.parse(JSON.stringify(source));
+            const target = rule.target && rule.target.kind === 'object' ? rule.target : null;
+            if (!copies.has(rule.source.ref)) {
+                // another object acts on this one: only a cut moves that over, a copy leaves it with the original
+                const moved = links.cut && sameScene && this.objectById(rule.source.ref) && !this.objectById(target.ref);
+                if (moved && !doc.interactions.some((item) => item.id === rule.id)) {
+                    target.ref = copies.get(target.ref);
+                    doc.interactions.push(rule);
+                }
+                continue;
+            }
+            if (target && !copies.has(target.ref) && !(sameScene && this.objectById(target.ref))) {
+                continue;
+            }
+            rule.id = 'r' + doc.nextId++;
+            rule.source.ref = copies.get(rule.source.ref);
+            if (target) {
+                target.ref = copies.get(target.ref) || target.ref;
+            }
+            doc.interactions.push(rule);
+        }
+        for (const { id, objects } of sameScene ? links.lists : []) {
+            const list = this.listById(id);
+            if (list) {
+                list.objects.push(...objects.map((ref) => copies.get(ref)));
+            }
+        }
+    },
+
+    insertCopies(objects, links, label, offset = prefs().pasteOffset ?? 10) {
         if (!objects.length) {
             return;
         }
         const taken = this.takenNames();
-        const ids = [];
+        const copies = new Map();
         this.change(label, (doc) => {
             for (const source of objects) {
                 const copy = JSON.parse(JSON.stringify(source));
@@ -669,45 +713,50 @@ Object.assign(editor, {
                 copy.x = round(copy.x + offset);
                 copy.y = round(copy.y + offset);
                 doc.objects.push(copy);
-                ids.push(copy.id);
+                copies.set(source.id, copy.id);
+            }
+            if (links) {
+                this.copyLinks(doc, links, copies);
             }
         });
-        this.selectObjects(ids);
+        this.selectObjects([...copies.values()]);
     },
 
     duplicateSelection() {
-        this.insertCopies(this.selectedObjects(), 'Duplicate');
+        const objects = this.selectedObjects();
+        this.insertCopies(objects, this.linksOf(objects), 'Duplicate');
     },
 
-    copySelection() {
+    copySelection(cut = false) {
         const objects = this.selectedObjects();
         if (!objects.length) {
             return;
         }
-        store.set(CLIPBOARD_KEY, { project: this.project.slug, objects });
-        this.clipboard = objects.map((object) => ({ ...object }));
+        const copied = { project: this.project.slug, objects, links: { ...this.linksOf(objects), cut } };
+        store.set(CLIPBOARD_KEY, copied);
+        this.clipboard = JSON.parse(JSON.stringify(copied));
         this.setStatus('Copied ' + plural(objects.length, 'object'));
     },
 
     cutSelection() {
-        this.copySelection();
+        this.copySelection(true);
         this.deleteSelection();
     },
 
     paste(at) {
         const stored = store.get(CLIPBOARD_KEY);
-        const objects = stored && stored.project === this.project.slug ? stored.objects : this.clipboard;
+        const { objects, links } = (stored && stored.project === this.project.slug ? stored : this.clipboard) || {};
         if (!objects || !objects.length) {
             return;
         }
         if (!at) {
-            this.insertCopies(objects, 'Paste');
+            this.insertCopies(objects, links, 'Paste');
             return;
         }
         const centerX = objects.reduce((sum, object) => sum + object.x, 0) / objects.length;
         const centerY = objects.reduce((sum, object) => sum + object.y, 0) / objects.length;
         const moved = objects.map((object) => ({ ...object, x: round(object.x - centerX + at.x), y: round(object.y - centerY + at.y) }));
-        this.insertCopies(moved, 'Paste', 0);
+        this.insertCopies(moved, links, 'Paste', 0);
     },
 
     reorderSelection(where) {
