@@ -6,6 +6,8 @@ import { imageKind } from './shared.js';
 
 let signature = '';
 let dragging = null;
+let pressed = false;
+let waiting = false;
 
 function ruleCount(kind, ref) {
     return rulesFor(kind, ref).length;
@@ -182,6 +184,24 @@ function objectRow(object) {
     return row;
 }
 
+// new rows under a pressed mouse button would swallow the click or drag that is on its way
+export function watchOutline() {
+    const release = () => {
+        pressed = false;
+        if (waiting) {
+            waiting = false;
+            renderOutline(true);
+        }
+    };
+    $('#outline').addEventListener('pointerdown', () => {
+        pressed = true;
+    }, true);
+    for (const type of ['pointerup', 'pointercancel']) {
+        window.addEventListener(type, () => setTimeout(() => dragging || release(), 0), true);
+    }
+    window.addEventListener('dragend', release);
+}
+
 export function renderOutline(force) {
     const container = $('#outline');
     if (!editor.doc || !editor.viewport || !editor.viewport.area) {
@@ -199,6 +219,10 @@ export function renderOutline(force) {
 
     const next = rows.map((row) => row.key).join('|') + '#' + JSON.stringify(editor.selection) + '#' + editor.active;
     if ((!force && next === signature) || container.querySelector('.rename')) {
+        return;
+    }
+    if (pressed) {
+        waiting = true;
         return;
     }
     signature = next;

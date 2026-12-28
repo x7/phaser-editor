@@ -1,7 +1,7 @@
 import { $, h, icon, api, store, plural, relativeTime, modal, confirmDialog, promptDialog, contextMenu, closeMenu } from './ui.js';
 import { Viewport, isTyping, sameSelection, unionBounds } from './viewport.js';
 import { editor, TYPE_NAMES, round, projectFileUrl } from './state.js';
-import { renderOutline } from './outline.js';
+import { renderOutline, watchOutline } from './outline.js';
 import { inspector } from './inspector.js';
 import { prefs, onPrefs, prefsSections, resetPrefs, setPref, formControls, THEMES } from './prefs.js';
 import { SHORTCUTS, shortcutTable } from './shortcuts.js';
@@ -60,6 +60,8 @@ Object.assign(editor, {
         onPrefs(applyEditorPrefs);
         bindKeyboard();
         bindBlocks();
+        inspector.watch();
+        watchOutline();
         const project = await api.get('/api/projects/' + encodeURIComponent(slug));
         this.project = project;
         document.title = project.name + ' - Phaser Scene Editor';

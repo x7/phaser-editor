@@ -50,10 +50,106 @@ function miniButton(label, run, extra = {}) {
     return h('button', { class: 'mini-button' + (extra.danger ? ' danger' : ''), onclick: run, title: extra.title }, label);
 }
 
+function isTextField(field) {
+    return field.tagName === 'TEXTAREA' || (field.tagName === 'INPUT' && field.type === 'text');
+}
+
+// every draw makes new fields, so a field is found again by its section, its label and its place there
+function fieldPlace(panel, field) {
+    const name = (item) => [item.closest('.section')?.querySelector('.section-header').textContent, item.closest('.prop')?.firstChild.textContent].join('/');
+    const wanted = name(field);
+    const matches = (root) => [...root.querySelectorAll('input, select, textarea, button')].filter((item) => name(item) === wanted);
+    const index = matches(panel).indexOf(field);
+
+    return () => matches(panel)[index];
+}
+
 export const inspector = {
     bindings: [],
+    drawn: {},
 
-    render() {
+    // leaving a field applies it, and that redraws the panel: wait until the click or Tab that left it has landed
+    watch() {
+        const panel = $('#inspector');
+        const later = () => setTimeout(() => this.settle(), 0);
+        panel.addEventListener('change', (event) => {
+            if (this.drawing) {
+                event.stopPropagation();
+                return;
+            }
+            this.held = true;
+            this.changed = event.target;
+            this.typing = null;
+            if (event.target.tagName === 'SELECT') {
+                this.pressed = false;
+            }
+            later();
+        }, true);
+        panel.addEventListener('input', (event) => {
+            this.typing = isTextField(event.target) ? event.target : null;
+        }, true);
+        panel.addEventListener('focusout', () => {
+            if (!this.drawing) {
+                this.typing = null;
+                later();
+            }
+        });
+        window.addEventListener('pointerdown', (event) => {
+            this.pressed = panel.contains(event.target);
+        }, true);
+        for (const type of ['pointerup', 'pointercancel']) {
+            window.addEventListener(type, () => {
+                this.pressed = false;
+                later();
+            }, true);
+        }
+    },
+
+    settle() {
+        this.held = false;
+        if (this.stale) {
+            this.render(true);
+        }
+    },
+
+    focused() {
+        const field = document.activeElement;
+        return field && $('#inspector').contains(field) ? field : null;
+    },
+
+    // half typed text and an open list or colour picker don't survive a redraw
+    busy() {
+        const field = this.focused();
+        return Boolean(field) && (field === this.typing || (field !== this.changed && field.matches('select, input[type=color]')));
+    },
+
+    render(moved = false) {
+        const same = this.drawn.doc === editor.doc && this.drawn.selection === editor.selection;
+        if (same && (this.held || this.pressed || this.busy())) {
+            this.stale = true;
+            return;
+        }
+        const field = same ? this.focused() : null;
+        const find = field && (isTextField(field) || (moved && field !== this.changed)) ? fieldPlace($('#inspector'), field) : null;
+        this.drawing = true;
+        try {
+            this.draw();
+        } finally {
+            this.drawing = false;
+        }
+        this.stale = false;
+        this.typing = null;
+        this.drawn = { doc: editor.doc, selection: editor.selection };
+        const next = find && find();
+        if (next) {
+            next.focus({ preventScroll: true });
+            if (isTextField(next) && isTextField(field)) {
+                next.setSelectionRange(field.selectionStart, field.selectionEnd);
+            }
+        }
+    },
+
+    draw() {
         const panel = $('#inspector');
         this.bindings = [];
         panel.replaceChildren();
@@ -168,6 +264,7 @@ export const inspector = {
             if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
                 event.preventDefault();
                 const delta = (event.key === 'ArrowUp' ? 1 : -1) * step * (event.shiftKey ? 10 : 1);
+                this.typing = null;
                 set(clamp(round((parseFloat(input.value) || 0) + delta, places)));
             }
         });
@@ -286,7 +383,7 @@ export const inspector = {
     },
 
     blankSceneProps(meta) {
-        const sizeField = (key) => ({ get: () => meta[key], set: (value) => editor.setSceneProps({ [key]: Math.round(value) }), min: 16 });
+        const sizeField = (key) => ({ get: () => (editor.sceneMeta(editor.active) || meta)[key], set: (value) => editor.setSceneProps({ [key]: Math.round(value) }), min: 16 });
         return [
             this.numberPair('Size', ['width', 'height'], sizeField, { axes: ['W', 'H'] }),
             this.prop('Background', this.color(meta.background, (value) => editor.setSceneProps({ background: value }))),
@@ -302,7 +399,7 @@ export const inspector = {
     sceneProps(meta) {
         const props = [
             this.prop('Class', this.text({ get: () => editor.active, set: (value) => this.renameSceneTo(value), placeholder: 'Scene class name' })),
-            this.prop('Key', this.text({ get: () => meta.key || '', set: (value) => editor.setSceneKey(value), placeholder: className(editor.active) })),
+            this.prop('Key', this.text({ get: () => (editor.sceneMeta(editor.active) || meta).key || '', set: (value) => editor.setSceneKey(value), placeholder: className(editor.active) })),
         ];
         props.push(...this.blankSceneProps(meta));
         const isStart = editor.project.startScene === editor.active;
