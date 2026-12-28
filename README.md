@@ -105,7 +105,7 @@ Game wide settings such as the game size, scale mode, pixel art, Arcade physics 
 
 ## Handy shortcuts
 
-* `Ctrl+S` saves and updates the code
+* `Ctrl+S` saves and updates the code, also while you're typing in a field
 * `Ctrl+Enter` plays the current scene
 * `Ctrl+K` finds any command
 * `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo

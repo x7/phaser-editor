@@ -459,7 +459,10 @@ Object.assign(editor, {
             state.undo.shift();
         }
         state.redo = [];
-        state.version++;
+        // live edits were counted as they came in, and may have been saved since
+        if (!options.live) {
+            state.version++;
+        }
         this.afterChange();
     },
 
@@ -1829,7 +1832,35 @@ function plainKey(event) {
     }
 }
 
+// Ctrl+S in the middle of typing: apply what's in the field, save, and leave the cursor where it was
+async function saveWhileTyping(field) {
+    // the text box in the scene writes every letter to the scene already
+    if (!field.matches('.text-edit')) {
+        const { selectionStart, selectionEnd } = field;
+        field.blur();
+        if (field.isConnected) {
+            field.focus({ preventScroll: true });
+            if (typeof selectionStart === 'number') {
+                field.setSelectionRange(selectionStart, selectionEnd);
+            }
+        }
+        await Promise.resolve(inspector.applying).catch(() => {});
+    }
+    await editor.saveAll();
+}
+
 function bindKeyboard() {
+    // on the way down, since the text box in the scene and the rename field keep their keys to themselves
+    window.addEventListener('keydown', (event) => {
+        const saves = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's';
+        // the code editor saves its own file
+        if (!saves || !isTyping(event) || event.target.closest('#doc-view') || document.querySelector('.overlay')) {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        saveWhileTyping(event.target);
+    }, true);
     window.addEventListener('keydown', (event) => {
         if (isTyping(event) || document.querySelector('.overlay')) {
             return;

@@ -67,6 +67,8 @@ function fieldPlace(panel, field) {
 export const inspector = {
     bindings: [],
     drawn: {},
+    // done once the last field that was left has been applied
+    applying: null,
 
     // leaving a field applies it, and that redraws the panel: wait until the click or Tab that left it has landed
     watch() {
@@ -255,7 +257,7 @@ export const inspector = {
                 this.refreshValues();
                 return;
             }
-            set(clamp(value));
+            this.applying = set(clamp(value));
         });
         input.addEventListener('keydown', (event) => {
             if (event.key === 'Enter') {
@@ -282,7 +284,9 @@ export const inspector = {
     text({ get, set, placeholder, readonly }) {
         const input = h('input', { type: 'text', spellcheck: 'false', placeholder, readonly });
         this.bindings.push({ input, get });
-        input.addEventListener('change', () => set(input.value));
+        input.addEventListener('change', () => {
+            this.applying = set(input.value);
+        });
         input.addEventListener('keydown', (event) => {
             if (event.key === 'Enter') {
                 input.blur();
@@ -332,7 +336,7 @@ export const inspector = {
                 return;
             }
             input.value = full;
-            onChange(full);
+            this.applying = onChange(full);
         });
 
         return h('div', { class: 'input color-input' }, input, hex);

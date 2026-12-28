@@ -506,7 +506,7 @@ export class Viewport {
         view.setPosition(object.x, object.y);
         view.setDepth(OBJECT_DEPTH + index);
         view.setAngle(object.angle || 0);
-        view.setVisible(!isHidden(object) && this.editingId !== object.id);
+        view.setVisible(!isHidden(object) && (this.editingId !== object.id || this.capturing));
         if (object.type === 'point') {
             view.label.setText(object.name);
             view.setScale(1 / this.camera.zoom);
@@ -780,8 +780,15 @@ export class Viewport {
             if (!this.area || document.hidden) {
                 return resolve(null);
             }
+            const capture = (on) => {
+                this.capturing = on;
+                // a text that's being edited is hidden behind its text box, but belongs in the picture
+                if (this.editingId) {
+                    this.syncObjects(this.editor.doc);
+                }
+            };
             const timeout = setTimeout(() => {
-                this.capturing = false;
+                capture(false);
                 resolve(null);
             }, 1500);
             const done = resolve;
@@ -798,9 +805,9 @@ export class Viewport {
             if (right - x < 10 || bottom - y < 10) {
                 return resolve(null);
             }
-            this.capturing = true;
+            capture(true);
             this.game.renderer.snapshotArea(x, y, right - x, bottom - y, (image) => {
-                this.capturing = false;
+                capture(false);
                 const canvas = document.createElement('canvas');
                 canvas.width = width;
                 canvas.height = Math.round(width * (bottom - y) / (right - x));
@@ -862,7 +869,7 @@ export class Viewport {
             this.editingId = null;
             box.remove();
             setText(save ? box.value || original || 'Text' : original);
-            editor.endChange(before, 'Edit text');
+            editor.endChange(before, 'Edit text', { live: true });
             this.syncObjects(editor.doc);
         };
         box.addEventListener('input', () => {
