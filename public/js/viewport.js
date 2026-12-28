@@ -843,12 +843,17 @@ export class Viewport {
             box.style.width = Math.max(24, box.scrollWidth + 4) + 'px';
             box.style.height = box.scrollHeight + 'px';
         };
-        const original = object.text || 'Text';
+        const original = object.text;
+        const setText = (text) => {
+            if (editor.objectById(object.id)?.text !== text) {
+                editor.setObjectsValuesLive(new Map([[object.id, { text }]]));
+            }
+        };
         this.editingId = object.id;
         this.syncObjects(editor.doc);
         this.textBox = box;
         let done = false;
-        const finish = () => {
+        const finish = (save) => {
             if (done) {
                 return;
             }
@@ -856,22 +861,26 @@ export class Viewport {
             this.textBox = null;
             this.editingId = null;
             box.remove();
-            editor.setObjectsValuesLive(new Map([[object.id, { text: box.value.length ? box.value : original }]]));
+            setText(save ? box.value || original || 'Text' : original);
             editor.endChange(before, 'Edit text');
             this.syncObjects(editor.doc);
         };
         box.addEventListener('input', () => {
-            editor.setObjectsValuesLive(new Map([[object.id, { text: box.value }]]));
+            setText(box.value);
             place();
         });
         box.addEventListener('keydown', (event) => {
             event.stopPropagation();
+            // while an input method is composing, both keys belong to its suggestions
+            if (event.isComposing) {
+                return;
+            }
             if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)) {
                 event.preventDefault();
-                finish();
+                finish(event.key === 'Enter');
             }
         });
-        box.addEventListener('blur', finish);
+        box.addEventListener('blur', () => finish(true));
         this.element.append(box);
         place();
         box.focus();
