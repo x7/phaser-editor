@@ -1082,8 +1082,10 @@ Object.assign(editor, {
         return result;
     },
 
-    async play() {
+    async play(ready = null) {
+        // the tab has to open on the key press itself, or the browser blocks it as a pop-up
         const tab = window.open('about:blank', '_blank');
+        await ready;
         const result = await this.exportGame(true);
         const url = `/projects/${encodeURIComponent(this.project.slug)}/export/index.html?scene=${encodeURIComponent(className(this.active))}`;
         if (!result) {
@@ -1832,8 +1834,8 @@ function plainKey(event) {
     }
 }
 
-// Ctrl+S in the middle of typing: apply what's in the field, save, and leave the cursor where it was
-async function saveWhileTyping(field) {
+// apply what's half typed in a field and leave the cursor where it was
+function applyField(field) {
     // the text box in the scene writes every letter to the scene already
     if (!field.matches('.text-edit')) {
         const { selectionStart, selectionEnd } = field;
@@ -1844,22 +1846,47 @@ async function saveWhileTyping(field) {
                 field.setSelectionRange(selectionStart, selectionEnd);
             }
         }
-        await Promise.resolve(inspector.applying).catch(() => {});
     }
-    await editor.saveAll();
+
+    return Promise.resolve(inspector.applying).catch(() => {});
+}
+
+// Control+E, K and P already mean something in every text field on a Mac, there it's Cmd for these
+const MAC_FIELD_KEYS = /^Mac/.test(navigator.platform) ? ['e', 'k', 'p'] : [];
+
+// the shortcuts that aren't about the scene's objects also work in the middle of typing
+function typingKey(event, key) {
+    const field = event.target;
+    const actions = {
+        s: () => applyField(field).then(() => editor.saveAll()),
+        e: () => applyField(field).then(() => editor.exportGame()),
+        enter: () => editor.play(applyField(field)),
+    };
+    if (actions[key]) {
+        actions[key]();
+        return;
+    }
+    // the rest open a dialog, which takes the cursor
+    field.blur();
+    commandKey(event, key);
 }
 
 function bindKeyboard() {
     // on the way down, since the text box in the scene and the rename field keep their keys to themselves
     window.addEventListener('keydown', (event) => {
-        const saves = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's';
-        // the code editor saves its own file
-        if (!saves || !isTyping(event) || event.target.closest('#doc-view') || document.querySelector('.overlay')) {
+        const key = event.key.toLowerCase();
+        const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey && SCENE_FREE_KEYS.has(key);
+        // the code editor has its own keys
+        if (!shortcut || !isTyping(event) || event.target.closest('#doc-view') || document.querySelector('.overlay')) {
+            return;
+        }
+        // while an input method is composing, Enter belongs to its suggestions
+        if ((event.isComposing && key === 'enter') || (!event.metaKey && MAC_FIELD_KEYS.includes(key))) {
             return;
         }
         event.preventDefault();
         event.stopPropagation();
-        saveWhileTyping(event.target);
+        typingKey(event, key);
     }, true);
     window.addEventListener('keydown', (event) => {
         if (isTyping(event) || document.querySelector('.overlay')) {
