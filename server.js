@@ -122,8 +122,17 @@ function renameIfExists(from, to) {
     }
 }
 
+function isFolder(file) {
+    return fs.existsSync(file) && fs.statSync(file).isDirectory();
+}
+
+// a folder can be called old.png too, it isn't one of the files
 function listFiles(directory, pattern) {
-    return fs.existsSync(directory) ? fs.readdirSync(directory).filter((file) => pattern.test(file)).sort() : [];
+    if (!fs.existsSync(directory)) {
+        return [];
+    }
+
+    return fs.readdirSync(directory).filter((file) => pattern.test(file) && !isFolder(path.join(directory, file))).sort();
 }
 
 function listImages(directory) {
