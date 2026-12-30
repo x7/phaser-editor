@@ -441,7 +441,8 @@ const EXPORT_README = [
     '             START-USER-CODE / END-USER-CODE (and the CTR block); it is kept',
     '             when you export again. Everything else is regenerated.',
     'main.js      the Phaser.Game config (regenerated on every export).',
-    'lib/         phaser.min.js',
+    'lib/         phaser.min.js. Swap it for another build, like Phaser 4, and it is',
+    '             kept when you export again. Delete it to get the original back.',
     'assets/      your images and texture atlases.',
     '',
 ];
@@ -484,7 +485,11 @@ function exportProject(slug) {
 
         copyIfChanged(from, path.join(out, 'assets', file));
     }
-    copyIfChanged(path.join(PUBLIC_DIR, 'vendor', 'phaser.min.js'), path.join(out, 'lib', 'phaser.min.js'));
+    // only when it's missing, it may have been swapped for a Phaser 4 build
+    const library = path.join(out, 'lib', 'phaser.min.js');
+    if (!fs.existsSync(library)) {
+        copyIfChanged(path.join(PUBLIC_DIR, 'vendor', 'phaser.min.js'), library);
+    }
     fs.writeFileSync(path.join(out, 'main.js'), compileMain(project, project.scenes, size));
     fs.writeFileSync(path.join(out, 'index.html'), compileIndex(project, project.scenes));
     fs.writeFileSync(path.join(out, 'README.txt'), [`${project.name} - exported by Phaser Scene Editor`, '', ...EXPORT_README].join('\n'));
@@ -578,8 +583,8 @@ async function duplicateProject({ request, ctx }) {
     const body = await readJsonBody(request);
     const name = body.name || project.name + ' copy';
     const copySlug = uniqueSlug(name);
-    const skip = ['lib', 'assets'].map((folder) => path.join(ctx.directory, 'export', folder));
-    const wanted = (from) => !skip.some((folder) => from === folder || from.startsWith(folder + path.sep));
+    const skip = path.join(ctx.directory, 'export', 'assets');
+    const wanted = (from) => from !== skip && !from.startsWith(skip + path.sep);
     fs.cpSync(ctx.directory, path.join(PROJECTS_DIR, copySlug), { recursive: true, filter: wanted });
 
     const copyFile = path.join(PROJECTS_DIR, copySlug, 'project.json');

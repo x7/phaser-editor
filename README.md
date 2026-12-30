@@ -99,7 +99,7 @@ Each scene class has two marked areas that belong to you, between `START-USER-CO
 
 **Play** (`Ctrl+Enter`) saves and opens the current scene in a new tab. To put the game online, upload the `export` folder to any static host.
 
-The generated scenes run on both Phaser 3 and Phaser 4. The export comes with Phaser 3.90 in `lib/phaser.min.js`; for Phaser 4, swap that file for a Phaser 4 build or load the scene classes in your own Phaser 4 game.
+The generated scenes run on both Phaser 3 and Phaser 4. The export comes with Phaser 3.90 in `lib/phaser.min.js`; for Phaser 4, swap that file for a Phaser 4 build or load the scene classes in your own Phaser 4 game. Saving keeps the file you put there; delete it and the next save brings 3.90 back.
 
 Game wide settings such as the game size, scale mode, pixel art, Arcade physics and gravity, and whether the code uses script tags or ES modules are under **Project settings** (the sliders icon in the toolbar).
 
