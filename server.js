@@ -712,13 +712,18 @@ function codeOrder(a, b) {
 
 function codeFiles(directory) {
     const out = path.join(directory, 'export');
-    const files = walk(out).filter((file) => EDITABLE.test(file)).sort(codeOrder);
+    const files = walk(out).filter((file) => EDITABLE.test(file) && fs.existsSync(path.join(out, file))).sort(codeOrder);
 
     return files.map((file) => ({ path: file, modified: fs.statSync(path.join(out, file)).mtime.toISOString() }));
 }
 
+// a link to something that's gone is still listed, it just has no date
+function fileStamp(file) {
+    return fs.existsSync(file) ? Math.round(fs.statSync(file).mtimeMs) : 0;
+}
+
 function fileStamps(folder) {
-    return listFiles(folder, /^[^.]/).map((file) => [file, Math.round(fs.statSync(path.join(folder, file)).mtimeMs)]);
+    return listFiles(folder, /^[^.]/).map((file) => [file, fileStamp(path.join(folder, file))]);
 }
 
 function watchProject({ ctx }) {
