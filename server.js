@@ -97,13 +97,14 @@ function writeJson(file, value) {
     writeFile(file, JSON.stringify(value, null, 1));
 }
 
+// goes by what's in the files, a replacement can have the same size and an older date
+function sameFile(a, b) {
+    return fs.existsSync(b) && fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b));
+}
+
 function copyIfChanged(from, to) {
-    const source = fs.statSync(from);
-    if (fs.existsSync(to)) {
-        const target = fs.statSync(to);
-        if (target.size === source.size && target.mtimeMs >= source.mtimeMs) {
-            return;
-        }
+    if (sameFile(from, to)) {
+        return;
     }
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
