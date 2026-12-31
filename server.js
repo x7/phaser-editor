@@ -81,7 +81,12 @@ function readJson(file, fallback) {
         }
         throw httpError(404, 'missing ' + path.basename(file));
     }
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    const text = fs.readFileSync(file, 'utf8');
+    try {
+        return JSON.parse(text);
+    } catch (error) {
+        throw httpError(500, `${path.basename(file)} is damaged: ${error.message}`);
+    }
 }
 
 function readIfExists(file) {
@@ -303,7 +308,12 @@ function readSceneDoc(directory, name) {
 }
 
 function readProject(directory, found) {
-    return syncScenes(directory, readJson(path.join(directory, 'project.json')), found);
+    const project = readJson(path.join(directory, 'project.json'));
+    if (!project || !Array.isArray(project.scenes)) {
+        throw httpError(500, 'project.json is damaged: it has no list of scenes');
+    }
+
+    return syncScenes(directory, project, found);
 }
 
 function thumbUrl(slug, directory, name) {
@@ -327,7 +337,7 @@ function projectSummary(slug) {
     const exportedAt = fs.existsSync(exportFile) ? fs.statSync(exportFile).mtime.toISOString() : null;
 
     return {
-        slug, name: project.name, modified: project.modified, created: project.created, settings: project.settings || {},
+        slug, name: String(project.name || slug), modified: project.modified, created: project.created, settings: project.settings || {},
         scenes,
         objects: scenes.reduce((sum, scene) => sum + scene.objects, 0),
         assets: listImages(path.join(directory, 'assets')).length,
@@ -336,11 +346,23 @@ function projectSummary(slug) {
     };
 }
 
+// one that can't be read is still listed, with what's wrong, and doesn't take the others down
+function summaryOrProblem(slug) {
+    try {
+        return projectSummary(slug);
+    } catch (error) {
+        const directory = path.join(PROJECTS_DIR, slug);
+        const modified = fs.statSync(path.join(directory, 'project.json')).mtime.toISOString();
+
+        return { slug, name: slug, problem: error.message, modified, settings: {}, scenes: [], folder: directory };
+    }
+}
+
 function listProjects() {
     return fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && fs.existsSync(path.join(PROJECTS_DIR, entry.name, 'project.json')))
-        .map((entry) => projectSummary(entry.name))
-        .sort((a, b) => (b.modified || '').localeCompare(a.modified || ''));
+        .map((entry) => summaryOrProblem(entry.name))
+        .sort((a, b) => String(b.modified || '').localeCompare(String(a.modified || '')));
 }
 
 function sceneTemplate(body) {

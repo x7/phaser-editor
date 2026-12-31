@@ -53,6 +53,15 @@ function openProject(slug, scene) {
     window.location.href = 'editor.html?project=' + encodeURIComponent(slug) + (scene ? '&scene=' + encodeURIComponent(scene) : '');
 }
 
+function openFromList(project) {
+    if (project.problem) {
+        toast(project.problem);
+
+        return;
+    }
+    openProject(project.slug);
+}
+
 function sceneDoc(slug, name) {
     const key = slug + '/' + name;
     if (!docs.has(key)) {
@@ -184,7 +193,7 @@ function renderProjects() {
 function projectItem(project, className, ...children) {
     const element = h('div', {
         class: className + (project.slug === selected ? ' selected' : ''), 'data-slug': project.slug,
-        onclick: () => select(project.slug), ondblclick: () => openProject(project.slug),
+        onclick: () => select(project.slug), ondblclick: () => openFromList(project),
     }, ...children);
     element.addEventListener('contextmenu', (event) => {
         event.preventDefault();
@@ -195,15 +204,23 @@ function projectItem(project, className, ...children) {
     return element;
 }
 
+function rowSubtitle(project) {
+    if (project.problem) {
+        return h('span', { class: 'row-sub problem', title: project.problem }, project.problem);
+    }
+
+    return h('span', { class: 'row-sub' }, project.scenes.map((scene) => scene.name).join(', '),
+        settingsText(project.settings).map((text) => h('span', { class: 'tag' }, text)));
+}
+
 function projectRow(project) {
     return projectItem(project, 'project-row',
         h('span', { class: 'cell-name' },
             projectPreview(project, 'row-thumb'),
             h('span', { class: 'row-text' },
                 h('span', { class: 'row-title' }, project.name),
-                h('span', { class: 'row-sub' }, project.scenes.map((scene) => scene.name).join(', '),
-                    settingsText(project.settings).map((text) => h('span', { class: 'tag' }, text))))),
-        h('span', { class: 'cell' }, String(project.scenes.length)),
+                rowSubtitle(project))),
+        h('span', { class: 'cell' }, project.problem ? '' : String(project.scenes.length)),
         h('span', { class: 'cell' }, sizeText(startScene(project))),
         h('span', { class: 'cell', title: new Date(project.modified).toLocaleString() }, relativeTime(project.modified)));
 }
@@ -213,7 +230,8 @@ function projectCard(project) {
         projectPreview(project, 'card-thumb'),
         h('div', { class: 'card-info' },
             h('div', { class: 'card-name' }, project.name),
-            h('div', { class: 'card-meta' }, `${plural(project.scenes.length, 'scene')} · ${sizeText(startScene(project))}`),
+            project.problem ? h('div', { class: 'card-meta problem', title: project.problem }, project.problem)
+                : h('div', { class: 'card-meta' }, `${plural(project.scenes.length, 'scene')} · ${sizeText(startScene(project))}`),
             h('div', { class: 'card-meta' }, relativeTime(project.modified))));
 }
 
@@ -297,11 +315,37 @@ function moreButton(project) {
     } }, icon('dots'));
 }
 
+function folderSection(project) {
+    return h('div', { class: 'details-section' },
+        h('h3', {}, 'Folder'),
+        h('div', { class: 'folder-path', title: project.folder }, project.folder),
+        h('div', { class: 'folder-actions' },
+            h('button', { class: 'mini-button', onclick: () => reveal(project) }, 'Show in file manager'),
+            h('button', { class: 'mini-button', onclick: () => copyText(project.folder, 'Copied the path') }, 'Copy path'),
+            project.exported ? h('button', { class: 'mini-button', onclick: () => reveal(project, true) }, 'Export folder') : null));
+}
+
+function problemDetails(project) {
+    return [
+        h('div', { class: 'details-head alone' }, h('div', { class: 'details-name', title: project.name }, project.name)),
+        h('div', { class: 'details-section' },
+            h('h3', {}, "Can't open this project"),
+            h('p', { class: 'problem' }, project.problem),
+            h('p', {}, 'Repair the file or put back an older copy, then reload this page.')),
+        folderSection(project),
+    ];
+}
+
 function renderDetails() {
     const panel = $('#details');
     const project = view === 'projects' && projects.find((item) => item.slug === selected);
     panel.hidden = !project;
     if (!project) {
+        return;
+    }
+    if (project.problem) {
+        panel.replaceChildren(...problemDetails(project));
+
         return;
     }
     const first = startScene(project);
@@ -319,13 +363,7 @@ function renderDetails() {
             h('h3', {}, 'Scenes', h('span', {}, String(project.scenes.length))),
             project.scenes.map((scene) => sceneItem(project, scene))),
         h('div', { class: 'details-section' }, h('h3', {}, 'Project'), projectFacts(project)),
-        h('div', { class: 'details-section' },
-            h('h3', {}, 'Folder'),
-            h('div', { class: 'folder-path', title: project.folder }, project.folder),
-            h('div', { class: 'folder-actions' },
-                h('button', { class: 'mini-button', onclick: () => reveal(project) }, 'Show in file manager'),
-                h('button', { class: 'mini-button', onclick: () => copyText(project.folder, 'Copied the path') }, 'Copy path'),
-                project.exported ? h('button', { class: 'mini-button', onclick: () => reveal(project, true) }, 'Export folder') : null)));
+        folderSection(project));
 }
 
 function templateMeta(template) {
@@ -494,13 +532,16 @@ async function remove(project) {
 }
 
 function menu(project, x, y) {
-    contextMenu(x, y, [
+    const needsProject = project.problem ? [] : [
         { label: 'Open', shortcut: 'Enter', run: () => openProject(project.slug) },
         { label: 'Play', run: () => play(project) },
         { label: 'Export', run: () => exportProject(project) },
         '-',
         { label: 'Rename…', shortcut: 'F2', run: () => rename(project) },
         { label: 'Duplicate', run: () => duplicate(project) },
+    ];
+    contextMenu(x, y, [
+        ...needsProject,
         { label: 'Show in file manager', run: () => reveal(project) },
         { label: 'Copy path', run: () => copyText(project.folder, 'Copied the path') },
         '-',
@@ -643,10 +684,10 @@ function projectKey(event) {
 
         return;
     }
-    const actions = { Enter: openProject, F2: rename, Delete: remove };
+    const actions = { Enter: openFromList, F2: project && project.problem ? openFromList : rename, Delete: remove };
     if (project && actions[event.key]) {
         event.preventDefault();
-        actions[event.key](event.key === 'Enter' ? project.slug : project);
+        actions[event.key](project);
     }
 }
 
