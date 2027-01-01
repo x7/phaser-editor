@@ -62,6 +62,15 @@ function openFromList(project) {
     openProject(project.slug);
 }
 
+function openSceneFrom(project, scene) {
+    if (scene.problem) {
+        toast(scene.problem);
+
+        return;
+    }
+    openProject(project.slug, scene.name);
+}
+
 function sceneDoc(slug, name) {
     const key = slug + '/' + name;
     if (!docs.has(key)) {
@@ -204,12 +213,17 @@ function projectItem(project, className, ...children) {
     return element;
 }
 
+function damagedScenes(project) {
+    return project.scenes.filter((scene) => scene.problem);
+}
+
 function rowSubtitle(project) {
     if (project.problem) {
         return h('span', { class: 'row-sub problem', title: project.problem }, project.problem);
     }
 
     return h('span', { class: 'row-sub' }, project.scenes.map((scene) => scene.name).join(', '),
+        damagedScenes(project).map((scene) => h('span', { class: 'tag problem', title: scene.problem }, scene.name + ' is damaged')),
         settingsText(project.settings).map((text) => h('span', { class: 'tag' }, text)));
 }
 
@@ -232,6 +246,7 @@ function projectCard(project) {
             h('div', { class: 'card-name' }, project.name),
             project.problem ? h('div', { class: 'card-meta problem', title: project.problem }, project.problem)
                 : h('div', { class: 'card-meta' }, `${plural(project.scenes.length, 'scene')} · ${sizeText(startScene(project))}`),
+            damagedScenes(project).map((scene) => h('div', { class: 'card-meta problem', title: scene.problem }, scene.name + ' is damaged')),
             h('div', { class: 'card-meta' }, relativeTime(project.modified))));
 }
 
@@ -301,11 +316,12 @@ function projectFacts(project) {
 
 function sceneItem(project, scene) {
     const startTag = scene.start ? h('span', { class: 'start-tag', title: 'The game starts with this scene' }, 'start') : null;
-    return h('button', { class: 'scene-item', title: 'Open ' + scene.name, onclick: () => openProject(project.slug, scene.name) },
+    return h('button', { class: 'scene-item', title: scene.problem || 'Open ' + scene.name, onclick: () => openSceneFrom(project, scene) },
         scenePreview(project, scene, 'scene-thumb'),
         h('span', { class: 'scene-text' },
             h('span', { class: 'scene-name' }, scene.name, startTag),
-            h('span', { class: 'scene-meta' }, `${sizeText(scene)} · ${plural(scene.objects || 0, 'object')}`)));
+            scene.problem ? h('span', { class: 'scene-meta problem' }, 'Damaged, the file needs repairing')
+                : h('span', { class: 'scene-meta' }, `${sizeText(scene)} · ${plural(scene.objects || 0, 'object')}`)));
 }
 
 function moreButton(project) {

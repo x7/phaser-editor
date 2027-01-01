@@ -66,18 +66,16 @@ Object.assign(editor, {
         this.project = project;
         document.title = project.name + ' - Phaser Scene Editor';
         $('#project-name .project-name').textContent = project.name;
-        await Promise.all(project.scenes.map(async (scene) => {
+        await Promise.all(project.scenes.filter((scene) => !scene.problem).map(async (scene) => {
             this.scenes.set(scene.name, newSceneState(normalizeDoc(await api.get(sceneUrl(scene.name)))));
         }));
         await this.loadAssets();
         await this.loadCodeFiles();
         const asked = new URLSearchParams(window.location.search).get('scene');
         const last = asked || (prefs().reopenScene ? store.get('pse:scene:' + slug) : null);
-        const first = project.scenes.find((scene) => scene.name === last) || project.scenes.find((scene) => scene.name === project.startScene) || project.scenes[0];
         renderTabs();
-        if (first) {
-            await this.openScene(first.name);
-        }
+        await this.openScene(this.scenes.has(last) ? last : this.firstScene());
+        this.warnDamaged(project.scenes.filter((scene) => scene.problem));
         setInterval(() => renderOutline(false), 700);
         setInterval(() => inspector.refreshValues(), 250);
         this.disk = await api.get(projectUrl() + '/watch');
@@ -126,11 +124,11 @@ Object.assign(editor, {
     // an imported Phaser Editor scene comes back with a new size, its doc needs reading again
     metaChangedOnDisk(scene) {
         const mine = this.sceneMeta(scene.name);
-        if(!mine || this.isDirty(scene.name)) {
+        if(!mine || scene.problem || this.isDirty(scene.name)) {
             return false;
         }
 
-        return JSON.stringify(mine) !== JSON.stringify(scene);
+        return JSON.stringify({ ...mine, problem: undefined }) !== JSON.stringify(scene);
     },
 
     async assetsChangedOnDisk(before, after) {
@@ -146,8 +144,10 @@ Object.assign(editor, {
 
     async scenesChangedOnDisk(disk) {
         const names = disk.scenes.map((scene) => scene.name);
-        const added = names.filter((name) => !this.scenes.has(name));
-        const removed = [...this.scenes.keys()].filter((name) => !names.includes(name));
+        // a damaged one isn't in here, it's picked up again once it's repaired
+        const added = disk.scenes.filter((scene) => !scene.problem && !this.scenes.has(scene.name)).map((scene) => scene.name);
+        const removed = this.project.scenes.map((scene) => scene.name).filter((name) => !names.includes(name));
+        const changed = disk.scenes.filter((scene) => scene.problem !== this.sceneMeta(scene.name)?.problem);
         this.project.originals = disk.originals;
         const fresh = disk.imported.filter((name) => this.scenes.has(name) && !this.isDirty(name));
         const reloaded = [...new Set([...fresh, ...disk.scenes.filter((scene) => this.metaChangedOnDisk(scene)).map((scene) => scene.name)])];
@@ -156,7 +156,7 @@ Object.assign(editor, {
             this.setStatus(`${blocked.join(', ')} has unsaved changes, use Reimport from Phaser Editor to load the new file`, 'error');
         }
 
-        if(!added.length && !removed.length && !reloaded.length && disk.startScene === this.project.startScene) {
+        if(!added.length && !removed.length && !reloaded.length && !changed.length && disk.startScene === this.project.startScene) {
             return;
         }
 
@@ -169,8 +169,8 @@ Object.assign(editor, {
 
         this.project.scenes = disk.scenes;
         this.project.startScene = disk.startScene;
-        if(removed.includes(this.active)) {
-            await this.openScene(names[0]);
+        if(!this.active || removed.includes(this.active)) {
+            await this.openScene(this.firstScene());
         }
 
         if(reloaded.includes(this.active)) {
@@ -180,7 +180,27 @@ Object.assign(editor, {
         renderTabs();
         const list = (items) => items.join(', ');
         const notes = [added.length ? 'Found ' + list(added) : '', removed.length ? list(removed) + ' deleted on disk' : ''];
-        this.setStatus(notes.filter(Boolean).join(' · '));
+        if(notes.some(Boolean)) {
+            this.setStatus(notes.filter(Boolean).join(' · '));
+        }
+        this.warnDamaged(changed.filter((scene) => scene.problem));
+    },
+
+    warnDamaged(scenes) {
+        if(!scenes.length) {
+            return;
+        }
+
+        const open = scenes.filter((scene) => this.scenes.has(scene.name));
+        const note = open.length ? '. The copy open here is fine, change it and save to write it back' : '';
+        this.setStatus(scenes.map((scene) => scene.problem).join(' · ') + note, 'error');
+    },
+
+    // the start scene, or another one when its file is damaged
+    firstScene() {
+        const names = [this.project.startScene, ...this.project.scenes.map((scene) => scene.name)];
+
+        return names.find((name) => this.scenes.has(name));
     },
 
     sceneMeta(name) {
@@ -201,7 +221,15 @@ Object.assign(editor, {
 
     async openScene(name) {
         const meta = this.sceneMeta(name);
+        if (!this.scenes.size) {
+            this.showNothing();
+            return;
+        }
         if (!meta) {
+            return;
+        }
+        if (!this.scenes.has(name)) {
+            this.setStatus(meta.problem, 'error');
             return;
         }
         const previous = this.active && this.scenes.get(this.active);
@@ -223,6 +251,16 @@ Object.assign(editor, {
         $('#status-size').textContent = `${meta.width}×${meta.height}`;
         renderTabs();
         this.refresh();
+    },
+
+    // every scene in the project is damaged
+    showNothing() {
+        // the last good one was deleted on disk, start over without it
+        if (this.active) {
+            window.location.reload();
+            return;
+        }
+        $('#empty-state').textContent = this.project.scenes.map((scene) => scene.problem).join(' · ');
     },
 
     activeState() {
@@ -344,6 +382,9 @@ Object.assign(editor, {
     },
 
     async renameScene(name) {
+        if (!this.scenes.has(name)) {
+            return;
+        }
         const answer = await promptDialog('Rename scene', 'Scene name (class name)', name, 'Rename');
         if (answer) {
             await this.applySceneName(name, answer);
@@ -402,15 +443,19 @@ Object.assign(editor, {
         if (this.project.scenes.length === 1) {
             return this.setStatus('A project needs at least one scene', 'error');
         }
+        if (this.scenes.size === 1 && this.scenes.has(name)) {
+            return this.setStatus('The other scenes are damaged, a project needs at least one that opens', 'error');
+        }
         if (!(await confirmDialog('Delete scene', `Delete the scene "${name}"? Its file is kept on disk as ${name}.scene.deleted.`))) {
             return;
         }
         const scenes = this.project.scenes.filter((scene) => scene.name !== name);
-        const startScene = this.project.startScene === name ? scenes[0].name : this.project.startScene;
+        const next = scenes.find((scene) => this.scenes.has(scene.name)) || scenes[0];
+        const startScene = this.project.startScene === name ? next.name : this.project.startScene;
         Object.assign(this.project, await this.projectCall('PUT', projectUrl(), { scenes, startScene }));
         this.scenes.delete(name);
         if (this.active === name) {
-            await this.openScene(this.project.scenes[0].name);
+            await this.openScene(next.name);
         }
         renderTabs();
     },
@@ -1056,7 +1101,7 @@ Object.assign(editor, {
                 this.setStatus(`Saved · ${built.scenes.join(', ')} updated`, 'ok');
             }
 
-            this.warnMissing(built.missing);
+            this.warnLeftOut(built);
 
             return built;
         } catch (error) {
@@ -1065,17 +1110,20 @@ Object.assign(editor, {
         }
     },
 
-    warnMissing(files) {
-        if(!files.length) {
-            return;
+    warnLeftOut({ missing, damaged }) {
+        const notes = damaged.map((scene) => `${scene.name}.scene is damaged, ${scene.exported ? 'the export keeps its last good version' : 'exported without it'}`);
+        if(missing.length) {
+            notes.push(`Exported without ${missing.length} asset${missing.length === 1 ? '' : 's'} that can't be read: ${missing.join(', ')}`);
         }
 
-        this.setStatus(`Exported without ${files.length} asset${files.length === 1 ? '' : 's'} that can't be read: ${files.join(', ')}`, 'error');
+        if(notes.length) {
+            this.setStatus(notes.join(' · '), 'error');
+        }
     },
 
     async exportGame(silent = false) {
         const result = await this.saveAll(true);
-        if (result && !silent && !result.missing.length) {
+        if (result && !silent && !result.missing.length && !result.damaged.length) {
             this.setStatus('Exported a Phaser 3 game to ' + result.folder, 'ok');
         }
 
@@ -1230,12 +1278,14 @@ Object.assign(editor, {
 });
 
 function sceneMenu(scene) {
+    const broken = !editor.scenes.has(scene.name);
+
     return [
-        { label: 'Open', run: () => editor.openScene(scene.name) },
-        { label: 'Rename…', run: () => editor.renameScene(scene.name) },
-        { label: 'Duplicate', run: () => editor.duplicateScene(scene.name) },
-        { label: 'Reimport from Phaser Editor…', disabled: !editor.hasOriginal(scene.name), run: () => editor.reimportScene(scene.name) },
-        { label: 'Start the game here', disabled: editor.project.startScene === scene.name, run: () => editor.setStartScene(scene.name) },
+        { label: 'Open', disabled: broken, run: () => editor.openScene(scene.name) },
+        { label: 'Rename…', disabled: broken, run: () => editor.renameScene(scene.name) },
+        { label: 'Duplicate', disabled: broken, run: () => editor.duplicateScene(scene.name) },
+        { label: 'Reimport from Phaser Editor…', disabled: broken || !editor.hasOriginal(scene.name), run: () => editor.reimportScene(scene.name) },
+        { label: 'Start the game here', disabled: broken || editor.project.startScene === scene.name, run: () => editor.setStartScene(scene.name) },
         '-',
         { label: 'Delete…', danger: true, disabled: editor.project.scenes.length === 1, run: () => editor.deleteScene(scene.name) },
     ];
@@ -1243,8 +1293,8 @@ function sceneMenu(scene) {
 
 function sceneItem(scene, className, ...children) {
     const item = h('div', {
-        class: className + (scene.name === editor.active && !docs.active ? ' active' : ''),
-        title: `${scene.name} - ${scene.width}×${scene.height}`,
+        class: className + (scene.name === editor.active && !docs.active ? ' active' : '') + (scene.problem ? ' problem' : ''),
+        title: scene.problem || `${scene.name} - ${scene.width}×${scene.height}`,
         onclick: () => {
             showScene();
             if (scene.name !== editor.active) {
@@ -1295,7 +1345,7 @@ function renderFiles() {
         icon('scene'),
         h('span', { class: 'file-name' }, scene.name, h('span', { class: 'ext' }, '.scene')),
         scene.name === editor.project.startScene ? h('span', { class: 'file-tag', title: 'The game starts here' }, 'start') : null,
-        h('span', { class: 'file-meta' }, `${scene.width}×${scene.height}`)));
+        h('span', { class: 'file-meta' }, scene.problem ? 'damaged' : `${scene.width}×${scene.height}`)));
     const base = projectFileUrl();
     const images = editor.assets.map((asset) => fileRow('image', asset.url, asset.name,
         h('span', { class: 'file-thumb' }, h('img', { src: base + asset.url, alt: '' })),
@@ -1799,7 +1849,7 @@ function commandKey(event, key) {
         k: () => openPalette(), p: () => openPalette(), e: () => editor.exportGame(), ',': () => showPreferences(),
     };
     // with a code or image tab in front, the scene is hidden: don't edit it behind the user's back
-    if(docs.active && !SCENE_FREE_KEYS.has(key)) {
+    if((docs.active || !editor.doc) && !SCENE_FREE_KEYS.has(key)) {
         return;
     }
 
@@ -1810,7 +1860,7 @@ function commandKey(event, key) {
 }
 
 function plainKey(event) {
-    if (docs.active && event.key !== '?') {
+    if ((docs.active || !editor.doc) && event.key !== '?') {
         return;
     }
     const step = event.shiftKey ? prefs().nudge || 10 : 1;

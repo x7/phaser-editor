@@ -298,12 +298,57 @@ function syncScenes(directory, project, found = []) {
     return project;
 }
 
+function readScene(directory, name) {
+    const doc = readJson(sceneFile(directory, name), emptyScene());
+    const isList = (key) => doc[key] === undefined || Array.isArray(doc[key]);
+    if(!doc || typeof doc !== 'object' || !['objects', 'interactions', 'lists'].every(isList)) {
+        throw httpError(500, `${name}.scene is damaged: it has no list of objects`);
+    }
+
+    return doc;
+}
+
 // a broken file shouldn't take the whole project down
 function readSceneDoc(directory, name) {
     try {
-        return readJson(sceneFile(directory, name), emptyScene());
+        return readScene(directory, name);
     } catch {
         return emptyScene();
+    }
+}
+
+const checkedScenes = new Map();
+
+// what's wrong with a scene's file, if anything. The open editor asks every second or so, only changed files are read again
+function sceneProblem(directory, name) {
+    const file = sceneFile(directory, name);
+    const stat = fs.existsSync(file) ? fs.statSync(file) : { mtimeMs: 0, size: 0 };
+    const stamp = `${stat.mtimeMs}:${stat.size}`;
+    const last = checkedScenes.get(file);
+    if(last && last.stamp === stamp) {
+        return last.problem;
+    }
+
+    let problem;
+    try {
+        readScene(directory, name);
+    } catch (error) {
+        problem = error.message;
+    }
+    checkedScenes.set(file, { stamp, problem });
+
+    return problem;
+}
+
+function markProblems(directory, scenes) {
+    return scenes.map((scene) => ({ ...scene, problem: sceneProblem(directory, scene.name) }));
+}
+
+// someone may still want to repair a damaged scene by hand, it isn't lost when the editor saves over it
+function keepDamaged(directory, name) {
+    const file = sceneFile(directory, name);
+    if(sceneProblem(directory, name)) {
+        fs.copyFileSync(file, uniqueName(file + '.damaged', fs.existsSync, '-'));
     }
 }
 
@@ -328,7 +373,7 @@ function thumbUrl(slug, directory, name) {
 function projectSummary(slug) {
     const directory = path.join(PROJECTS_DIR, slug);
     const project = readProject(directory);
-    const scenes = project.scenes.map((scene) => {
+    const scenes = markProblems(directory, project.scenes).map((scene) => {
         const doc = readSceneDoc(directory, scene.name);
         return { ...scene, thumb: thumbUrl(slug, directory, scene.name), start: scene.name === project.startScene, objects: (doc.objects || []).length };
     });
@@ -492,13 +537,22 @@ function exportProject(slug) {
     const out = path.join(directory, 'export');
     fs.mkdirSync(path.join(out, 'scenes'), { recursive: true });
 
-    const atlases = atlasMap(directory);
-    for (const scene of project.scenes) {
-        const doc = readJson(sceneFile(directory, scene.name), emptyScene());
-        const file = path.join(out, 'scenes', className(scene.name) + '.js');
-        fs.writeFileSync(file, compileScene(project, scene, doc, previousCode(directory, scene.name), atlases));
+    const codeFile = (scene) => path.join(out, 'scenes', className(scene.name) + '.js');
+    const checked = markProblems(directory, project.scenes);
+    // a damaged scene stays in the game the way it was last exported
+    const damaged = checked.filter((scene) => scene.problem).map((scene) => ({ name: scene.name, problem: scene.problem, exported: fs.existsSync(codeFile(scene)) }));
+    const good = checked.filter((scene) => !scene.problem);
+    const scenes = checked.filter((scene) => !scene.problem || fs.existsSync(codeFile(scene)));
+    if(!scenes.length && damaged.length) {
+        throw httpError(500, damaged[0].problem);
     }
-    const first = project.scenes.find((scene) => scene.name === project.startScene) || project.scenes[0];
+
+    const atlases = atlasMap(directory);
+    for (const scene of good) {
+        const doc = readScene(directory, scene.name);
+        fs.writeFileSync(codeFile(scene), compileScene(project, scene, doc, previousCode(directory, scene.name), atlases));
+    }
+    const first = scenes.find((scene) => scene.name === project.startScene) || scenes[0];
     const size = first ? { width: first.width, height: first.height } : { width: 1280, height: 720 };
 
     const missing = [];
@@ -522,16 +576,16 @@ function exportProject(slug) {
     if (!fs.existsSync(library)) {
         copyIfChanged(path.join(PUBLIC_DIR, 'vendor', 'phaser.min.js'), library);
     }
-    fs.writeFileSync(path.join(out, 'main.js'), compileMain(project, project.scenes, size));
-    fs.writeFileSync(path.join(out, 'index.html'), compileIndex(project, project.scenes));
+    fs.writeFileSync(path.join(out, 'main.js'), compileMain(project, scenes, size));
+    fs.writeFileSync(path.join(out, 'index.html'), compileIndex(project, scenes));
     fs.writeFileSync(path.join(out, 'README.txt'), [`${project.name} - exported by Phaser Scene Editor`, '', ...EXPORT_README].join('\n'));
 
-    const keep = new Set(project.scenes.map((scene) => className(scene.name) + '.js'));
+    const keep = new Set([...project.scenes.map((scene) => className(scene.name) + '.js'), ...damaged.map((scene) => scene.name + '.js')]);
     for (const file of fs.readdirSync(path.join(out, 'scenes')).filter((name) => name.endsWith('.js') && !keep.has(name))) {
         fs.renameSync(path.join(out, 'scenes', file), path.join(out, 'scenes', file + '.removed'));
     }
 
-    return { folder: out, scenes: project.scenes.map((scene) => 'scenes/' + className(scene.name) + '.js'), missing };
+    return { folder: out, scenes: good.map((scene) => 'scenes/' + className(scene.name) + '.js'), missing, damaged };
 }
 
 function readBody(request) {
@@ -607,7 +661,7 @@ async function updateProject({ request, ctx }) {
 }
 
 function projectResponse(ctx, project) {
-    return { slug: ctx.slug, ...project, originals: originalScenes(ctx.directory) };
+    return { slug: ctx.slug, ...project, scenes: markProblems(ctx.directory, project.scenes), originals: originalScenes(ctx.directory) };
 }
 
 async function duplicateProject({ request, ctx }) {
@@ -635,7 +689,7 @@ function copyScene(directory, project, from) {
     }
 
     const name = sceneNameFor(project, from + 'Copy');
-    const doc = readJson(sceneFile(directory, from), emptyScene());
+    const doc = readScene(directory, from);
     const [sceneTo, thumbTo, codeTo] = sceneFiles(directory, name);
     const meta = sceneMetaFrom(name, { ...source, key: undefined });
     writeScene(sceneTo, { ...doc, ...meta, key: undefined, name: undefined });
@@ -691,7 +745,7 @@ async function sceneCode({ request, ctx }) {
     if (!scene) {
         throw httpError(404, 'no such scene');
     }
-    const doc = body.doc || readJson(sceneFile(ctx.directory, scene.name), emptyScene());
+    const doc = body.doc || readScene(ctx.directory, scene.name);
     const previous = previousCode(ctx.directory, scene.name);
 
     return { file: 'scenes/' + className(scene.name) + '.js', code: compileScene(project, scene, doc, previous, atlasMap(ctx.directory)) };
@@ -753,7 +807,7 @@ function watchProject({ ctx }) {
     const project = readProject(ctx.directory, imported);
 
     return {
-        scenes: project.scenes,
+        scenes: markProblems(ctx.directory, project.scenes),
         startScene: project.startScene,
         imported,
         originals: originalScenes(ctx.directory),
@@ -795,13 +849,15 @@ const PROJECT_ROUTES = {
     'POST duplicate': duplicateProject,
     'POST scenes': addScene,
     'POST reimport/:name': reimportScene,
-    'GET scenes/:name': ({ parts, ctx }) => readJson(sceneFile(ctx.directory, checkSceneName(parts[4])), emptyScene()),
+    'GET scenes/:name': ({ parts, ctx }) => readScene(ctx.directory, checkSceneName(parts[4])),
     'PUT scenes/:name': async ({ request, parts, ctx }) => {
         const name = checkSceneName(parts[4]);
         const project = readJson(ctx.projectFile);
         const meta = project.scenes.find((scene) => scene.name === name) || {};
+        const doc = await readJsonBody(request);
+        keepDamaged(ctx.directory, name);
         // size and colour go in the file too, so a .scene copied into another project keeps them
-        writeScene(sceneFile(ctx.directory, name), { ...(await readJsonBody(request)), width: meta.width, height: meta.height, background: meta.background, key: meta.key });
+        writeScene(sceneFile(ctx.directory, name), { ...doc, width: meta.width, height: meta.height, background: meta.background, key: meta.key });
         saveProject(ctx.projectFile, project);
 
         return { saved: true };

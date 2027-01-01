@@ -663,6 +663,7 @@ body.editor { display: grid; grid-template-rows: 48px minmax(0, 1fr) 26px; heigh
 .file:hover { background: var(--hover); }
 .file.active { background: var(--accent-soft); }
 .file.active .file-name { color: var(--accent); }
+.tab.problem, .file.problem .file-name, .file.problem .file-meta { color: var(--danger); }
 .file.quiet { color: var(--faint); cursor: default; }
 .file.quiet:hover { background: none; }
 .file svg { width: 14px; height: 14px; color: var(--muted); }
@@ -971,7 +972,7 @@ body.home { display: grid; grid-template-rows: 48px minmax(0, 1fr); height: 100v
 .details-section p { margin: 0 0 8px; }
 .details-section h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 12px; font-weight: 600; }
 .details-section h3 span { color: var(--faint); font-weight: 400; }
-.row-sub.problem, .card-meta.problem, .details-section .problem { color: var(--danger); overflow-wrap: anywhere; }
+.row-sub.problem, .tag.problem, .card-meta.problem, .details-section .problem { color: var(--danger); overflow-wrap: anywhere; }
 .scene-item { display: flex; align-items: center; gap: 10px; width: calc(100% + 12px); margin: 0 -6px; padding: 6px; border: 0; border-radius: 8px; background: none; text-align: left; cursor: pointer; }
 .scene-item:hover { background: var(--hover-strong); }
 .scene-thumb { width: 56px; height: 34px; flex: none; border-radius: 4px; background: var(--field) center / cover no-repeat; box-shadow: 0 0 0 1px var(--line-soft); }
