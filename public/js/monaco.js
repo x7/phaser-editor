@@ -111,7 +111,7 @@ export function languageFor(path) {
 
 export const EDITOR_OPTIONS = {
     automaticLayout: true,
-    fontFamily: '"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
     fontSize: 13,
     lineHeight: 21,
     tabSize: 4,

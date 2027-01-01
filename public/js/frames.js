@@ -1,4 +1,4 @@
-import { projectFileUrl } from './state.js';
+import { pictureUrl } from './state.js';
 
 const pages = new Map();
 
@@ -20,7 +20,7 @@ export function frameCanvas(frame, size) {
     const ratio = Math.min(size / frame.w, size / frame.h, 4);
     canvas.width = Math.max(1, Math.round(frame.w * ratio));
     canvas.height = Math.max(1, Math.round(frame.h * ratio));
-    loadPage(projectFileUrl(frame.image)).then((page) => {
+    loadPage(pictureUrl(frame.image)).then((page) => {
         if (!page) {
             return;
         }

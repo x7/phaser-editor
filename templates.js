@@ -7,6 +7,7 @@ function builder() {
         rect: (name, x, y, width, height, fill, extra = {}) => ({ ...base(), type: 'rectangle', name, x, y, width, height, fill, fillAlpha: 1, stroke: '#ffffff', strokeWidth: 0, ...extra }),
         ellipse: (name, x, y, width, height, fill, extra = {}) => ({ ...base(), type: 'ellipse', name, x, y, width, height, fill, fillAlpha: 1, stroke: '#ffffff', strokeWidth: 0, ...extra }),
         text: (name, x, y, text, fontSize, color, extra = {}) => ({ ...base(), type: 'text', name, x, y, text, font: 'Arial', fontSize, color, stroke: '#000000', strokeThickness: 0, align: 'center', originX: 0.5, originY: 0.5, ...extra }),
+        image: (name, x, y, file, extra = {}) => ({ ...base(), type: 'image', name, x, y, asset: `assets/${file}.png`, originX: 0.5, originY: 0.5, flipX: false, flipY: false, tint: '#ffffff', ...extra }),
         zone: (name, x, y, width, height, extra = {}) => ({ ...base(), type: 'zone', name, x, y, width, height, ...extra }),
         point: (name, x, y) => ({ ...base(), type: 'point', name, x, y }),
     };
@@ -115,6 +116,67 @@ const TEMPLATES = {
         },
     },
 
+    runner: {
+        name: 'Side scroller',
+        description: 'A level to run through, with coins, enemies, three lives and a goal. Made without any code.',
+        build: () => {
+            const make = builder();
+            const solid = { body: 'static' };
+            const back = [[260, 150, 320, '#202b3d'], [820, 190, 460, '#1d2738'], [1500, 160, 380, '#202b3d'], [2200, 200, 480, '#1d2738'], [2700, 150, 300, '#202b3d']]
+                .map(([x, height, width, fill], idx) => make.rect('hill' + (idx + 1), x, 500 - height / 2, width, height, fill, { scrollFactorX: 0.6 }));
+            const ground = [[400, 800], [1330, 860], [2330, 1100]].map(([x, width], idx) => make.image('ground' + (idx + 1), x, 521, 'ground', { ...solid, tile: true, width, height: 42 }));
+            const walls = [-10, 2890].map((x, idx) => make.rect('wall' + (idx + 1), x, 270, 20, 1080, '#3f4b5f', solid));
+            const ledges = [[560, 400, 160], [850, 330, 140], [1180, 400, 160], [1480, 300, 180], [1840, 390, 130], [2240, 390, 180]]
+                .map(([x, y, width], idx) => make.image('ledge' + (idx + 1), x, y + 1, 'ledge', { ...solid, tile: true, width, height: 24 }));
+            const coins = [[300, 460], [560, 360], [850, 290], [1180, 360], [1440, 260], [1520, 260], [1840, 350], [2210, 350], [2270, 350]]
+                .map(([x, y], idx) => make.image('coin' + (idx + 1), x, y, 'coin', { fill: '#e9c23c', motion: 'float', motionAmount: 8, motionDelay: (idx % 3) * 0.2 }));
+            const spikes = [[1000, 491], [1620, 491], [2460, 491]].map(([x, y], idx) => make.image('spikes' + (idx + 1), x, y, 'spikes'));
+            const walkers = [[1480, 271], [2200, 482]].map(([x, y], idx) => make.image('walker' + (idx + 1), x, y, 'walker', { fill: '#a566c4', body: 'dynamic', worldBounds: true, controls: 'patrol' }));
+            const pit = make.zone('pit', 1440, 620, 4000, 60);
+            const goal = make.image('goal', 2780, 440, 'flag');
+            const player = make.image('player', 80, 460, 'hero', { scope: 'class', body: 'dynamic', controls: 'platformer', controlSound: 'assets/jump.wav' });
+            const start = make.point('start', 80, 460);
+            const corner = { fontStyle: 'bold', align: 'left', originX: 0, originY: 0, scrollFactorX: 0, scrollFactorY: 0 };
+            const score = make.text('score', 20, 18, 'Coins: 0', 24, '#ffffff', { ...corner, keepNumber: true });
+            const lives = make.text('lives', 160, 18, 'Lives: 3', 24, '#ffffff', corner);
+            const sign = make.text('sign', 2760, 340, 'Bring 5 coins', 18, '#8b98ad');
+            const help = make.text('help', 940, 22, '← → move   ↑ jump', 16, '#8b98ad', { align: 'right', originX: 1, originY: 0, scrollFactorX: 0, scrollFactorY: 0 });
+            const touched = (source, action, target, value) => ({ ...make.on(source, 'touch', action, target, value), by: player.id });
+            const sound = (name) => ['sound', null, `assets/${name}.wav`];
+            const hurts = (danger) => [touched(danger, ...sound('hurt')), touched(danger, 'shake'), touched(danger, 'add', lives, '-1'), { ...touched(danger, 'move', player), to: start.id }];
+            const rules = [
+                ...coins.flatMap((coin) => [touched(coin, ...sound('coin')), touched(coin, 'add', score, '1'), touched(coin, 'burst', coin), touched(coin, 'remove', coin)]),
+                ...[...spikes, pit, ...walkers].flatMap(hurts),
+                ...walkers.flatMap((walker) => [touched(walker, ...sound('stomp')), touched(walker, 'burst', walker), touched(walker, 'remove', walker)].map((rule) => ({ ...rule, event: 'stomp' }))),
+                ...[touched(goal, ...sound('win')), touched(goal, 'scene', null, 'Finish')].map((rule) => ({ ...rule, onlyIf: { ref: score.id, is: 'atLeast', value: 5 } })),
+                ...[make.on(lives, 'reach', ...sound('lose')), make.on(lives, 'reach', 'scene', null, 'GameOver')].map((rule) => ({ ...rule, number: 0 })),
+            ];
+            const level = make.doc([...back, ...ground, ...walls, ...ledges, ...coins, ...spikes, pit, sign, goal, ...walkers, start, player, score, lives, help], rules);
+            level.settings.follow = player.id;
+
+            const ending = (name, words) => {
+                const end = builder();
+                const title = end.text('title', 480, 180, words, 64, '#ffffff', { fontStyle: 'bold', motion: 'pulse', motionAmount: 4 });
+                const coinsLeft = end.text('score', 480, 262, 'Coins: 0', 28, '#e9c23c', { fontStyle: 'bold', keepNumber: true });
+                const again = button(end, 'againButton', 480, 370, 'AGAIN', '#4f86c6');
+                const restart = [end.on(again.back, 'pointerup', 'reset'), end.on(again.back, 'pointerup', 'scene', null, 'Level')];
+
+                return { name, width: 960, height: 540, background: '#1a2130', doc: end.doc([title, coinsLeft, ...again.objects], [...again.rules, ...restart]) };
+            };
+
+            return {
+                settings: { physics: 'arcade', gravityY: 900, width: 960, height: 540 },
+                start: 'Level',
+                assets: 'starters/runner/assets',
+                scenes: [
+                    { name: 'Level', width: 2880, height: 540, background: '#1a2130', doc: level },
+                    ending('Finish', 'You made it!'),
+                    ending('GameOver', 'Game over'),
+                ],
+            };
+        },
+    },
+
     adventure: {
         name: 'Point & click',
         description: 'Two rooms joined by doors, with hover labels on the hotspots.',
@@ -202,8 +264,9 @@ const TEMPLATES = {
 function listTemplates() {
     return Object.entries(TEMPLATES).map(([id, template]) => {
         const built = template.build({ width: 1280, height: 720, background: DEFAULT_BACKGROUND });
+        const base = built.assets && '/' + built.assets.replace(/assets$/, '');
         return { id, name: template.name, description: template.description, custom: Boolean(template.custom), settings: built.settings || {},
-            scenes: built.scenes.map((scene) => ({ name: scene.name, width: scene.width, height: scene.height, background: scene.background, doc: scene.doc })) };
+            scenes: built.scenes.map((scene) => ({ name: scene.name, width: scene.width, height: scene.height, background: scene.background, doc: scene.doc, base })) };
     });
 }
 

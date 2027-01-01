@@ -1,16 +1,16 @@
-import { $, h, icon, api, store, plural, shortPath, relativeTime, modal, confirmDialog, promptDialog, contextMenu } from './ui.js';
+import { $, h, icon, api, store, keyText, plural, shortPath, relativeTime, modal, confirmDialog, promptDialog, contextMenu } from './ui.js';
 import { prefs, setPref, resetPrefs, prefsSections, onPrefs } from './prefs.js';
 import { drawScene } from './preview.js';
 import { SHORTCUTS, HOME_SHORTCUTS, shortcutTable } from './shortcuts.js';
 import { SCENE_SIZES, DEFAULT_BACKGROUND, slugify } from './shared.js';
 
 const VIEWS = [
-    { id: 'projects', label: 'Projects' },
-    { id: 'templates', label: 'Templates' },
-    { id: 'learn', label: 'Learn' },
-    { id: 'settings', label: 'Settings' },
+    { id: 'projects', label: 'Projects', icon: 'folder' },
+    { id: 'templates', label: 'Templates', icon: 'template' },
+    { id: 'learn', label: 'Learn', icon: 'book' },
+    { id: 'settings', label: 'Settings', icon: 'sliders' },
 ];
-const CARD_WIDTH = 236;
+const CARD_WIDTH = 248;
 
 let projects = [];
 let templates = [];
@@ -99,7 +99,10 @@ function canvasFor(scene, getDoc, base, className, getAtlases = async () => []) 
 }
 
 function templateCanvas(scene, className) {
-    return canvasFor(scene, async () => scene.doc || { objects: [] }, '', className);
+    // a long level would be a thin strip, so show how it starts
+    const shown = scene.width > scene.height * 2 ? { ...scene, width: Math.round(scene.height * 16 / 9) } : scene;
+
+    return canvasFor(shown, async () => scene.doc || { objects: [] }, scene.base || '', className);
 }
 
 function flushDraws() {
@@ -158,7 +161,7 @@ function setView(next) {
 
 function renderRail() {
     $('#rail').replaceChildren(...VIEWS.map((item) => h('button', { class: 'home-tab' + (view === item.id ? ' active' : ''), onclick: () => setView(item.id) },
-        item.label,
+        icon(item.icon), item.label,
         item.id === 'projects' && projects.length ? h('span', { class: 'count' }, String(projects.length)) : null)));
 }
 
@@ -193,8 +196,7 @@ function renderProjects() {
         toolbar('Projects',
             h('label', { class: 'view-search' }, icon('search'), input),
             sort,
-            h('div', { class: 'view-toggle' }, layoutButton('list', 'List'), layoutButton('grid', 'Grid')),
-            h('button', { class: 'button primary', onclick: () => newProject() }, icon('plus'), 'New project')),
+            h('div', { class: 'view-toggle' }, layoutButton('grid', 'Grid'), layoutButton('list', 'List'))),
         h('div', { class: 'view-body', id: 'project-list' }));
     renderProjectList();
 }
@@ -239,9 +241,17 @@ function projectRow(project) {
         h('span', { class: 'cell', title: new Date(project.modified).toLocaleString() }, relativeTime(project.modified)));
 }
 
+function playButton(project) {
+    return h('button', { class: 'card-play', title: 'Play', 'aria-label': 'Play ' + project.name, ondblclick: (event) => event.stopPropagation(), onclick: (event) => {
+        event.stopPropagation();
+        play(project);
+    } }, icon('play'));
+}
+
 function projectCard(project) {
     return projectItem(project, 'project-card',
         projectPreview(project, 'card-thumb'),
+        project.problem ? null : playButton(project),
         h('div', { class: 'card-info' },
             h('div', { class: 'card-name' }, project.name),
             project.problem ? h('div', { class: 'card-meta problem', title: project.problem }, project.problem)
@@ -271,19 +281,28 @@ function renderProjectList() {
     if (!body) {
         return;
     }
-    body.replaceChildren(projectListBody(visibleProjects()));
+    body.replaceChildren(projectListBody(visibleProjects()), ...(projects.length && !filter ? [starters()] : []));
     renderDetails();
     flushDraws();
 }
 
+function templatePick(template) {
+    return h('button', { class: 'pick', title: template.description, onclick: () => newProject(template.id) },
+        templateCanvas(template.scenes[0], 'pick-canvas'),
+        h('span', { class: 'pick-name' }, template.name));
+}
+
+function starters() {
+    return h('section', { class: 'starters' },
+        h('div', { class: 'starters-head' }, h('h2', {}, 'Start something new'), h('button', { class: 'link-button', onclick: () => setView('templates') }, 'About the templates')),
+        h('div', { class: 'picks' }, templates.map(templatePick)));
+}
+
 function emptyProjects() {
     return h('div', { class: 'first-run' },
-        h('h2', {}, 'No projects'),
-        h('p', {}, 'Pick a starting point. Every project is a folder of scenes and images that exports as a Phaser 3 game.'),
-        h('div', { class: 'first-run-picks' }, templates.slice(0, 4).map((template) => h('button', { class: 'pick', onclick: () => newProject(template.id) },
-            templateCanvas(template.scenes[0], 'pick-canvas'),
-            h('span', { class: 'pick-name' }, template.name)))),
-        h('button', { class: 'link-button', onclick: () => setView('templates') }, 'See all templates'));
+        h('h2', {}, 'Make your first game'),
+        h('p', {}, 'Pick a starting point. You lay out the scenes, and the editor writes a Phaser game you can keep coding on.'),
+        h('div', { class: 'picks' }, templates.map(templatePick)));
 }
 
 function select(slug) {
@@ -315,7 +334,7 @@ function projectFacts(project) {
 }
 
 function sceneItem(project, scene) {
-    const startTag = scene.start ? h('span', { class: 'start-tag', title: 'The game starts with this scene' }, 'start') : null;
+    const startTag = scene.start ? h('span', { class: 'start-tag', title: 'The game starts with this scene' }, 'Start') : null;
     return h('button', { class: 'scene-item', title: scene.problem || 'Open ' + scene.name, onclick: () => openSceneFrom(project, scene) },
         scenePreview(project, scene, 'scene-thumb'),
         h('span', { class: 'scene-text' },
@@ -409,7 +428,7 @@ const STEPS = [
     ['Make a project', 'Pick a template or an empty scene. Everything lives in one folder under projects/.'],
     ['Lay out the scene', 'Draw rectangles, ellipses, text, click zones and spawn points with the tools, or drag images in from Blocks.'],
     ['Set properties', 'The inspector edits position, size, colours, text style, physics bodies and the variable each object becomes.'],
-    ['Wire up interactions', 'When the mouse enters, leaves or clicks an object: show, hide, go to another scene, open a link.'],
+    ['Wire up interactions', 'When something is clicked or touched, a timer runs out or a score is reached: show, move, count, go to another scene.'],
     ['Play and export', 'Ctrl+Enter plays the scene in a new tab. Export writes a game folder you can upload to any static host.'],
     ['Write code', 'Each scene is a Phaser.Scene class. Add your own code between START-USER-CODE and END-USER-CODE; exports keep it.'],
 ];
@@ -433,7 +452,7 @@ function renderLearn() {
         h('div', { class: 'view-body' }, h('div', { class: 'learn' },
             h('section', { class: 'learn-steps' },
                 h('h2', {}, 'Getting started'),
-                h('ol', {}, STEPS.map(([title, text]) => h('li', {}, h('b', {}, title), h('span', {}, text))))),
+                h('ol', {}, STEPS.map(([title, text]) => h('li', {}, h('b', {}, title), h('span', {}, keyText(text)))))),
             h('section', {},
                 h('h2', {}, 'What an export contains'),
                 h('pre', { class: 'code-view small' }, tree),
@@ -464,7 +483,7 @@ function renderSettings() {
         h('div', { class: 'view-body' }, h('div', { class: 'settings-page' },
             h('nav', { class: 'settings-nav' }, sections.map((section) => h('a', { href: '#settings', onclick: jump(section.id) }, section.title))),
             h('div', { class: 'settings-body' },
-                h('p', { class: 'settings-note' }, 'These are saved in this browser and apply to every project. Game settings (size, physics, scaling, code format) belong to each project: open it and choose Project › Project settings.'),
+                h('p', { class: 'settings-note' }, 'These are saved in this browser and apply to every project. Game settings (size, physics, scaling, code format) belong to each project: open it and choose File › Project settings.'),
                 sections.map((section) => h('section', { class: 'pref-section', id: 'prefs-' + section.id }, h('h2', {}, section.title), section.rows))))));
 }
 
@@ -624,9 +643,9 @@ function newProject(initial = 'empty') {
             draw();
         },
         ondblclick: () => create(),
-    }, icon(entry.template.custom ? 'plus' : 'template'), h('span', {}, entry.name));
+    }, templateCanvas(entry.template.custom ? sizes.value() : entry.template.scenes[0], 'np-thumb'), h('span', {}, entry.name));
     const draw = () => {
-        list.replaceChildren(h('div', { class: 'np-group' }, 'Templates'), ...choices.map(item));
+        list.replaceChildren(...choices.map(item));
         const [desc, meta] = choiceAbout(choice);
         about.replaceChildren(h('div', { class: 'np-title' }, choice.name), h('div', { class: 'np-desc' }, desc), h('div', { class: 'np-meta' }, meta));
         sizes.element.hidden = !choice.template.custom;
@@ -650,7 +669,7 @@ function newProject(initial = 'empty') {
         }
     };
     modal({
-        title: 'New project', width: 820,
+        title: 'New project', width: 860,
         body: h('div', { class: 'np' }, list, h('div', { class: 'np-main' }, preview, about,
             h('label', { class: 'field-label' }, 'Name', name), sizes.element,
             h('div', { class: 'np-folder-row' }, h('span', {}, 'Folder'), folder))),
@@ -730,6 +749,7 @@ window.addEventListener('keydown', (event) => {
     }
 });
 
+$('#new-project').addEventListener('click', () => newProject());
 window.addEventListener('hashchange', () => setView(window.location.hash.slice(1)));
 onPrefs(() => {
     if (view === 'projects') {

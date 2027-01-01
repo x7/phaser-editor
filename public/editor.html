@@ -4,101 +4,120 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Phaser Scene Editor</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%23161616'/%3E%3Crect x='3' y='3' width='6' height='6' fill='none' stroke='%23e8a13a' stroke-width='1.5'/%3E%3Crect x='8' y='8' width='5' height='5' fill='%23e8a13a'/%3E%3C/svg%3E">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="js/prefs.js"></script>
 </head>
 <body class="editor">
 <header class="toolbar">
+    <a class="home-link" href="/" title="Back to all projects" aria-label="Back to all projects"><img class="logo" src="logo.svg" alt=""></a>
+    <button class="project-button" id="project-name" title="Rename project"><span class="project-name"></span></button>
+    <span class="tb-sep"></span>
     <nav class="menus" id="menus" aria-label="Main menu"></nav>
     <span class="tb-sep"></span>
-    <a class="crumb-home" href="/" title="Back to all projects">Projects</a>
-    <span class="crumb-sep">/</span>
-    <button class="project-button" id="project-name" title="Rename project"><span class="project-name"></span></button>
-
-    <div class="tool-strip" id="tools" role="toolbar" aria-label="Tools">
-        <button data-tool="select" title="Select & transform (V)"><svg viewBox="0 0 24 24"><path d="M6 3l12 8-5.5 1.3L9.5 18z"/></svg><span>Select</span></button>
-        <button data-tool="translate" title="Move the selection along its X / Y arrows (W)"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M21 12l-3-3M21 12l-3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3" class="line"/></svg><span>Move</span></button>
-        <button data-tool="pan" title="Pan: drag to move around the scene (H, or hold Space)"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5v-8a1.5 1.5 0 0 1 3 0V12M14 11.5V5a1.5 1.5 0 0 1 3 0v7M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.6-2.2L4.3 14.6a1.6 1.6 0 0 1 2.4-2.1L8 14" class="line"/></svg><span>Pan</span></button>
-        <i></i>
-        <button data-tool="rectangle" title="Rectangle (R) - drag to draw"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" class="line"/></svg><span>Rect</span></button>
-        <button data-tool="ellipse" title="Ellipse (E) - drag to draw"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6" class="line"/></svg><span>Ellipse</span></button>
-        <button data-tool="text" title="Text (T)"><svg viewBox="0 0 24 24"><path d="M5 5h14v3h-2V7h-4v11h2v2H9v-2h2V7H7v1H5z"/></svg><span>Text</span></button>
-        <i></i>
-        <button data-tool="zone" title="Click zone (Z) - invisible area for clicks and doors"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" class="dashed"/></svg><span>Zone</span></button>
-        <button data-tool="point" title="Spawn point (P)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" class="line"/></svg><span>Point</span></button>
-    </div>
+    <button class="tb-icon" id="undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" class="line"/></svg></button>
+    <button class="tb-icon" id="redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" class="line"/></svg></button>
+    <button class="tb-icon" id="history" title="History: go back to any step" aria-label="History"><svg viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9M12 8v4.3l2.8 1.7" class="line"/></svg></button>
 
     <span class="spacer"></span>
-    <div class="tb-group">
-        <button class="tb-icon" id="undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7H4V2M4 7a9 9 0 1 1-1 7" class="line"/></svg></button>
-        <button class="tb-icon" id="redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="M15 7h5V2M20 7a9 9 0 1 0 1 7" class="line"/></svg></button>
-        <span class="tb-sep"></span>
-        <button class="tb-icon" id="grid-toggle" title="Grid (G)"><svg viewBox="0 0 24 24"><path d="M3 9h18M3 15h18M9 3v18M15 3v18" class="thin"/><rect x="3" y="3" width="18" height="18" class="thin"/></svg></button>
-        <button class="tb-icon" id="snap" title="Snap to grid while dragging (Ctrl inverts)"><svg viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4h-4v7a2 2 0 0 1-4 0V4z" class="line"/></svg></button>
-        <span class="tb-sep"></span>
-        <button class="tb-icon" id="palette-button" title="Find a command (Ctrl+K)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" class="line"/><path d="M20 20l-4.2-4.2" class="line"/></svg></button>
-        <button class="tb-icon" id="project-settings" title="Project settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" class="line"/><circle cx="16" cy="7" r="2" class="line"/><circle cx="10" cy="17" r="2" class="line"/></svg></button>
-        <span data-theme-toggle></span>
-    </div>
+    <button class="find" id="palette-button" title="Find a command (Ctrl+K)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" class="line"/><path d="M20 20l-4.2-4.2" class="line"/></svg><span>Find a command</span><kbd>Ctrl+K</kbd></button>
+    <button class="tb-icon" id="panels-toggle" title="Side panels (\)"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5" class="line"/><path d="M8.5 4.5v15M15.5 4.5v15" class="line"/></svg></button>
+    <button class="tb-icon" id="project-settings" title="Project settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" class="line"/><circle cx="16" cy="7" r="2.5" class="line"/><circle cx="8" cy="17" r="2.5" class="line"/></svg></button>
+    <span data-theme-toggle></span>
     <span class="tb-sep"></span>
     <div class="tb-group">
-        <button id="view-code" class="button" title="Show the generated Phaser code">Code</button>
-        <button id="save" class="button" title="Save (Ctrl+S)">Save</button>
-        <button id="export" class="button" title="Build the Phaser 3 game into the project's export folder (Ctrl+E)">Export</button>
-        <button id="play" class="button primary" title="Play this scene (Ctrl+Enter)"><svg viewBox="0 0 24 24"><path d="M7 4.5l12 7.5-12 7.5z"/></svg>Play</button>
+        <button id="view-code" class="button flat" title="Show the generated Phaser code"><svg viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5" class="line"/></svg><span>Code</span></button>
+        <button id="save" class="button" title="Save (Ctrl+S)"><span>Save</span></button>
+        <button id="export" class="button" title="Build the Phaser 3 game into the project's export folder (Ctrl+E)"><svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 14v5h14v-5" class="line"/></svg><span>Export</span></button>
+        <button id="play" class="button primary" title="Play this scene (Ctrl+Enter)"><svg viewBox="0 0 24 24"><path d="M7.5 5.3a.8.8 0 0 1 1.2-.700l10.5 6.7a.8.8 0 0 1 0 1.4L8.7 19.4a.8.8 0 0 1-1.2-.700z"/></svg><span>Play</span></button>
     </div>
 </header>
 
-<main class="workspace">
-    <div class="column">
-        <section class="panel grow-2">
+<main class="workspace" id="workspace">
+    <div class="column" id="side">
+        <section class="panel outline-panel">
             <header class="panel-head">
-                <span class="panel-tab">Outline</span>
-                <input id="outline-filter" class="search" placeholder="Filter" spellcheck="false">
+                <h2 class="panel-title">Outline</h2>
+                <label class="panel-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" class="line"/><path d="M20 20l-4.2-4.2" class="line"/></svg><input id="outline-filter" placeholder="Filter" spellcheck="false" aria-label="Filter the outline"></label>
             </header>
             <div id="outline" class="outline" tabindex="0"></div>
         </section>
-        <section class="panel">
+        <div class="splitter flat" id="split-side" role="separator" aria-orientation="horizontal" aria-label="Outline height" tabindex="0"></div>
+        <section class="panel library-panel">
             <header class="panel-head">
-                <span class="panel-tab">Files</span>
+                <div class="panel-tabs" id="side-tabs" role="tablist">
+                    <button role="tab" data-pane="blocks">Blocks</button>
+                    <button role="tab" data-pane="files">Files</button>
+                </div>
                 <span class="spacer"></span>
-                <button class="panel-icon" id="add-scene" title="New scene"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" class="line"/></svg></button>
+                <button id="upload" class="panel-icon" data-for="blocks" title="Draw a picture, make a sound or add files"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" class="line"/></svg></button>
+                <button id="add-scene" class="panel-icon" data-for="files" title="New scene"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" class="line"/></svg></button>
+                <input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp,application/json,.json,.mp3,.ogg,.wav,.m4a" multiple hidden>
             </header>
-            <div id="files" class="files"></div>
+            <div id="asset-list" class="blocks" data-for="blocks"></div>
+            <div id="files" class="files" data-for="files"></div>
         </section>
     </div>
+    <div class="splitter" id="split-left" role="separator" aria-orientation="vertical" aria-label="Left panel width" tabindex="0"></div>
 
     <section class="center">
         <div class="editor-tabs" id="tabs"></div>
         <div id="viewport" class="viewport">
-            <div class="zoom-box">
-                <button id="zoom-out" title="Zoom out (-)">−</button>
-                <button id="zoom-label" class="zoom-label" title="Fit scene (F)">100%</button>
-                <button id="zoom-in" title="Zoom in (+)">+</button>
+            <div class="dock" id="dock">
+                <div class="dock-group" id="tools" role="toolbar" aria-label="Tools">
+                    <button data-tool="select" title="Select and transform (V)"><svg viewBox="0 0 24 24"><path d="m5.5 4 13 6.2-5.6 1.9-2.1 5.6z" class="line"/></svg></button>
+                    <button data-tool="translate" title="Move the selection along its X / Y arrows (W)"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M21 12l-3-3M21 12l-3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3" class="line"/></svg></button>
+                    <button data-tool="pan" title="Pan: drag to move around the scene (H, or hold Space)"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5v-8a1.5 1.5 0 0 1 3 0V12M14 11.5V5a1.5 1.5 0 0 1 3 0v7M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.6-2.2L4.3 14.6a1.6 1.6 0 0 1 2.4-2.1L8 14" class="line"/></svg></button>
+                    <i></i>
+                    <button data-tool="rectangle" title="Rectangle: drag to draw (R)"><svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="13" rx="1.5" class="line"/></svg></button>
+                    <button data-tool="ellipse" title="Ellipse: drag to draw (E)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" class="line"/></svg></button>
+                    <button data-tool="text" title="Text (T)"><svg viewBox="0 0 24 24"><path d="M5 7.5V5h14v2.5M12 5v14M9.5 19h5" class="line"/></svg></button>
+                    <button data-tool="stamp" title="Stamp: drag to paint copies of the selected object (B)"><svg viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 1 2.6 4.5c-.8 1.4-1.1 2.5-1.1 4h4a2 2 0 0 1 2 2v2.5h-15V14a2 2 0 0 1 2-2h4c0-1.5-.3-2.6-1.1-4A3 3 0 0 1 12 3.5zM5 20h14" class="line"/></svg></button>
+                    <i></i>
+                    <button data-tool="zone" title="Click zone: an invisible area for clicks and doors (Z)"><svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="13" rx="1.5" class="dashed"/></svg></button>
+                    <button data-tool="point" title="Spawn point (P)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" class="line"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4" class="line"/></svg></button>
+                </div>
+                <i></i>
+                <div class="dock-group">
+                    <button id="grid-toggle" title="Grid (G)"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1.5" class="thin"/><path d="M4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16" class="thin"/></svg></button>
+                    <button id="animate" title="Play animations and motion in the scene (A)"><svg viewBox="0 0 24 24"><rect x="8.5" y="5" width="12" height="14" rx="2" class="line"/><path d="M5.5 7v10M3 9v6M13 9.5v5l3.8-2.5z" class="line"/></svg></button>
+                    <button id="snap" title="Snap to grid while dragging (Ctrl inverts)"><svg viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4h-4v7a2 2 0 0 1-4 0V4zM6 8h4M14 8h4" class="line"/></svg></button>
+                </div>
+                <i></i>
+                <div class="dock-group">
+                    <button id="zoom-out" title="Zoom out (-)"><svg viewBox="0 0 24 24"><path d="M6 12h12" class="line"/></svg></button>
+                    <button id="zoom-label" class="zoom-label" title="Fit scene (F)">100%</button>
+                    <button id="zoom-in" title="Zoom in (+)"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12" class="line"/></svg></button>
+                </div>
             </div>
             <div class="empty-state" id="empty-state">Loading…</div>
         </div>
         <div class="doc-view" id="doc-view" hidden></div>
+        <section class="player" id="player" aria-label="The game" hidden>
+            <header class="player-head">
+                <span class="player-live"></span>
+                <h2 id="player-title"></h2>
+                <span class="spacer"></span>
+                <button class="tb-icon" id="player-touch" title="Show the buttons players get on a touch screen" aria-label="Show the buttons players get on a touch screen"></button>
+                <button class="tb-icon" id="player-mute"></button>
+                <button class="button flat" id="player-restart" title="Save and start again (Ctrl+Enter)"><svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15" class="line"/></svg><span>Restart</span></button>
+                <button class="button flat" id="player-tab" title="Carry on in a browser tab"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" class="line"/></svg><span>Open in a tab</span></button>
+                <button class="button" id="player-stop" title="Back to the scene (Esc)"><svg viewBox="0 0 24 24"><path d="M10 6l-6 6 6 6M4 12h16" class="line"/></svg><span>Back to the scene</span></button>
+            </header>
+            <div class="player-stage" id="player-stage"></div>
+            <div class="player-log" id="player-log" hidden>
+                <header><span>Messages</span><button class="mini-button" id="player-clear">Clear</button></header>
+                <div id="player-messages" role="log"></div>
+            </div>
+        </section>
     </section>
 
-    <div class="column">
-        <section class="panel grow-2">
-            <header class="panel-head"><span class="panel-tab">Inspector</span></header>
-            <div id="inspector" class="inspector"></div>
-        </section>
-        <section class="panel">
-            <header class="panel-head">
-                <span class="panel-tab">Blocks</span>
-                <span class="spacer"></span>
-                <button id="upload" class="panel-icon" title="Add images or a texture atlas (.json + .png)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" class="line"/></svg></button>
-                <input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp,application/json,.json" multiple hidden>
-            </header>
-            <div id="asset-list" class="blocks"></div>
-        </section>
-    </div>
+    <div class="splitter" id="split-right" role="separator" aria-orientation="vertical" aria-label="Inspector width" tabindex="0"></div>
+    <section class="panel" id="inspector-panel" aria-label="Inspector">
+        <div id="inspector" class="inspector"></div>
+    </section>
 </main>
 
 <footer class="statusbar">
@@ -107,7 +126,7 @@
     <span id="status-pointer">x – y –</span>
     <span id="status-selection"></span>
     <span class="spacer"></span>
-    <span id="status-message"></span>
+    <span id="status-message" role="status"></span>
 </footer>
 
 <script src="vendor/phaser.min.js"></script>

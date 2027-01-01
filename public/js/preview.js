@@ -218,7 +218,7 @@ function drawObject(ctx, object, loaded) {
 
 function drawSizeLabel(ctx, width, height, outWidth, outHeight) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.font = `${Math.max(10, Math.round(outHeight / 14))}px ui-monospace, monospace`;
+    ctx.font = `${Math.max(10, Math.round(outHeight / 14))}px Inter, system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';

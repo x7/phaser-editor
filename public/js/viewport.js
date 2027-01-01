@@ -1,6 +1,6 @@
-import { prefs, onPrefs } from './prefs.js';
-import { hexNumber } from './ui.js';
-import { SLICE_KEYS, hasOwnSize, imageKind, isThreeSlice, textShadow, textPadding, isTinted, blendMode, cornerAlpha } from './shared.js';
+import { prefs, onPrefs, sceneLook } from './prefs.js';
+import { hexNumber, rgba } from './ui.js';
+import { SLICE_KEYS, hasOwnSize, imageKind, isThreeSlice, textShadow, textPadding, isTinted, blendMode, cornerAlpha, animationOf, ANIMATION_RATE, motionOf, followedObject, DEFAULT_SETTINGS } from './shared.js';
 import { projectFileUrl } from './state.js';
 import { DEFAULT_BACKGROUND } from './shared.js';
 
@@ -11,10 +11,14 @@ const HALO = 0x000000;
 // redraw at least this often even when nothing seems to change, just in case
 const IDLE_REDRAW_MS = 1000;
 const ROTATE_OFFSET = 26;
+// how close, in pixels on the screen, something has to be before it lines up
+const GUIDE_REACH = 6;
+// an animation that plays once waits this long on its last frame before the editor shows it again
+const REPLAY_MS = 1000;
 const ARROW_LENGTH = 70;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 16;
-const COLOR = { select: 0xf0a63c, hover: 0xffffff, origin: 0x4bb3a8, zone: 0x5f97cf, point: 0xd4677d, x: 0xe06c5f, y: 0x7fb85a, free: 0xe8c547, marquee: 0xf0a63c };
+const COLOR = { select: 0x2f6fed, hover: 0xffffff, origin: 0x4bb3a8, zone: 0x5f97cf, point: 0xd4677d, x: 0xe06c5f, y: 0x7fb85a, free: 0xe8c547, marquee: 0x2f6fed, guide: 0xf0529c, view: 0x4bb3a8, erase: 0xe06c5f };
 const NO_SHADOW = { offsetX: 0, offsetY: 0, color: '#000000', blur: 0, stroke: false, fill: false };
 
 function syncAccent(settings) {
@@ -69,6 +73,48 @@ function grow(bounds, x, y) {
     bounds.maxY = Math.max(bounds.maxY, y);
 
     return bounds;
+}
+
+function guideLines(box, axis) {
+    return axis === 'x' ? [box.minX, (box.minX + box.maxX) / 2, box.maxX] : [box.minY, (box.minY + box.maxY) / 2, box.maxY];
+}
+
+// edges line up with edges and centres with centres, anything else makes a move jumpy
+function guidePairs(box, other, axis) {
+    const own = guideLines(box, axis);
+    const [start, middle, end] = guideLines(other, axis);
+
+    return [[own[0], start], [own[0], end], [own[1], middle], [own[2], start], [own[2], end]];
+}
+
+function shifted(box, dx, dy) {
+    return { minX: box.minX + dx, minY: box.minY + dy, maxX: box.maxX + dx, maxY: box.maxY + dy };
+}
+
+// how far the box still has to go to line up with the nearest edge or centre, null when nothing is close
+function nearestGuide(box, others, axis, reach) {
+    let best = null;
+    for (const gap of others.flatMap((other) => guidePairs(box, other, axis).map(([own, line]) => line - own))) {
+        if (Math.abs(gap) <= reach && (best === null || Math.abs(gap) < Math.abs(best))) {
+            best = gap;
+        }
+    }
+
+    return best;
+}
+
+function matchingGuides(box, others, axis) {
+    const ret = new Map();
+    for (const other of others) {
+        for (const [, line] of guidePairs(box, other, axis).filter(([own, value]) => Math.abs(own - value) < 0.02)) {
+            const both = unionBounds([box, other]);
+            const key = line.toFixed(1);
+            const seen = ret.get(key);
+            ret.set(key, seen ? { ...seen, box: unionBounds([seen.box, both]) } : { axis, line, box: both });
+        }
+    }
+
+    return [...ret.values()];
 }
 
 function gridStep(min) {
@@ -242,9 +288,11 @@ export class Viewport {
         this.backdrop = scene.add.graphics().setDepth(-2);
         this.areaFill = scene.add.graphics().setDepth(-1);
         this.overlay = scene.add.graphics().setDepth(OVERLAY_DEPTH);
-        this.areaLabel = scene.add.text(0, 0, '', { fontFamily: '"IBM Plex Sans", system-ui, sans-serif', fontSize: '12px', fontStyle: '500' })
+        this.areaLabel = scene.add.text(0, 0, '', { fontFamily: 'Inter, system-ui, sans-serif', fontSize: '12px', fontStyle: '500' })
             .setOrigin(0, 1).setDepth(OVERLAY_DEPTH).setResolution(2);
-        scene.scale.on('resize', (size) => this.camera.setSize(size.width, size.height));
+        // phaser resizes the camera before telling anyone, so the size from before is kept here
+        this.viewSize = { width: this.camera.width, height: this.camera.height };
+        scene.scale.on('resize', (size) => this.resizeCamera(size));
         const input = scene.input;
         input.mouse.disableContextMenu();
         input.on('pointerdown', (pointer) => this.onPointerDown(pointer));
@@ -279,7 +327,80 @@ export class Viewport {
             this.updateHover(this.pendingPointer);
             this.pendingPointer = null;
         }
+        this.playAnimations();
+        this.playMotions();
         this.drawOverlay();
+    }
+
+    animationFrame(object, now) {
+        const atlas = object.anim ? this.editor.atlasByUrl(object.asset) : null;
+        const animation = atlas && animationOf(object, atlas);
+        if (!animation || this.capturing || !prefs().playAnimations) {
+            return object.frame;
+        }
+        const { frames } = animation;
+        const length = 1000 / (object.animRate || ANIMATION_RATE);
+        const total = frames.length * length + (object.animOnce ? REPLAY_MS : 0);
+
+        return frames[Math.min(frames.length - 1, Math.floor((now % total) / length))];
+    }
+
+    playAnimations() {
+        const now = performance.now();
+        for (const object of (this.editor.doc && this.editor.doc.objects) || []) {
+            const view = object.frame && !hasOwnSize(object) ? this.views.get(object.id) : null;
+            if (!view || view.pending || view.frameName !== object.frame) {
+                continue;
+            }
+            const frame = this.animationFrame(object, now);
+            if (view.frame.name !== frame && view.texture.has(frame)) {
+                view.setFrame(frame);
+            }
+        }
+    }
+
+    restView(view, object) {
+        const scaled = object.type === 'image' || object.type === 'text';
+        view.setPosition(object.x, object.y);
+        view.setAngle(object.angle || 0);
+        view.setScale(scaled ? object.scaleX ?? 1 : 1, scaled ? object.scaleY ?? 1 : 1);
+        view.setAlpha(...(cornerAlpha(object) || [object.alpha ?? 1]));
+    }
+
+    // the same movement the game makes, only the picture moves: the object keeps its place
+    playMotions() {
+        const { doc, project } = this.editor;
+        const physics = ((project && project.settings) || {}).physics;
+        const isStill = this.capturing || Boolean(this.drag && this.drag.before) || !prefs().playAnimations;
+        for (const object of (doc && doc.objects) || []) {
+            const view = this.views.get(object.id);
+            const motion = object.motion && !isStill && this.editingId !== object.id ? motionOf(object, physics) : null;
+            if (!view || (!motion && !view.isMoving)) {
+                continue;
+            }
+            this.restView(view, object);
+            view.isMoving = Boolean(motion);
+            if (motion) {
+                this.moveView(view, motion);
+            }
+        }
+    }
+
+    moveView(view, { kind, amount, seconds, delay }) {
+        const progress = Math.max(0, performance.now() / 1000 - delay) / seconds;
+        // Phaser's Sine.easeInOut there and back again
+        const wave = (1 - Math.cos(Math.PI * progress)) / 2;
+        const scale = 1 + wave * amount / 100;
+        const moves = {
+            float: () => view.setY(view.y - amount * wave),
+            slide: () => view.setX(view.x + amount * wave),
+            pulse: () => view.setScale(view.scaleX * scale, view.scaleY * scale),
+            sway: () => view.setAngle(view.angle + amount * (2 * wave - 1)),
+            fade: () => view.setAlpha(view.alpha * (1 - wave * amount / 100)),
+            spin: () => view.setAngle(view.angle + 360 * (progress % 1)),
+            spinBack: () => view.setAngle(view.angle - 360 * (progress % 1)),
+        };
+        moves[kind]();
     }
 
     bindDomEvents() {
@@ -745,11 +866,35 @@ export class Viewport {
             return;
         }
         const camera = this.camera;
-        const zoom = Math.min((camera.width - 80) / this.area.width, (camera.height - 100) / this.area.height);
+        const zoom = Math.min((camera.width - 80) / this.area.width, (camera.height - 130) / this.area.height);
         camera.setZoom(Phaser.Math.Clamp(zoom, MIN_ZOOM, MAX_ZOOM));
         camera.scrollX = this.area.width / 2 - camera.width / 2;
-        camera.scrollY = this.area.height / 2 - camera.height / 2 + 12 / camera.zoom;
+        camera.scrollY = this.area.height / 2 - camera.height / 2 + 16 / camera.zoom;
+        this.fitView = { zoom: camera.zoom, x: camera.scrollX, y: camera.scrollY };
         this.afterCameraChange();
+    }
+
+    // a fitted scene stays fitted, otherwise what was in the middle stays there
+    resizeCamera({ width, height }) {
+        const camera = this.camera;
+        const fit = this.fitView;
+        const isFitted = fit && fit.zoom === camera.zoom && fit.x === camera.scrollX && fit.y === camera.scrollY;
+        camera.scrollX += (this.viewSize.width - width) / 2;
+        camera.scrollY += (this.viewSize.height - height) / 2;
+        camera.setSize(width, height);
+        this.viewSize = { width, height };
+        if (isFitted) {
+            this.fit();
+        }
+    }
+
+    // the page changed the size of the scene view, phaser only notices by itself after a while
+    resized() {
+        const scale = this.game.scale;
+        if (this.scene) {
+            scale.getParentBounds();
+            scale.refresh();
+        }
     }
 
     frameSelection() {
@@ -931,6 +1076,10 @@ export class Viewport {
             this.drag = { kind: 'create', type: tool, startX: world.x, startY: world.y, x: world.x, y: world.y };
             return;
         }
+        if (tool === 'stamp') {
+            this.startStamp(world, pointer.event.shiftKey);
+            return;
+        }
         if (tool === 'point' || tool === 'text') {
             editor.createObject(tool, this.snap(world.x), this.snap(world.y));
             return;
@@ -993,11 +1142,61 @@ export class Viewport {
         }
         const frame = this.frameOf(selection);
         this.drag = {
+            guides: handle.kind === 'move' ? this.guidesFor([selection.id]) : null,
             kind: handle.kind, axis: handle.axis, corner: handle.corner, selection,
             before: this.editor.snapshot(), startWorld: world, frame, moved: false,
             frameInverse: frame ? invert(frame.matrix) : undefined,
             ...from,
         };
+    }
+
+    guidesFor(ids) {
+        const bounds = (id) => this.worldBounds({ kind: 'object', id });
+        const moving = ids.map(bounds).filter(Boolean);
+        const still = this.editor.doc.objects.filter((object) => !ids.includes(object.id) && !isHidden(object)).map((object) => bounds(object.id)).filter(Boolean);
+        if (!moving.length) {
+            return null;
+        }
+
+        return { box: unionBounds(moving), others: [{ minX: 0, minY: 0, maxX: this.area.width, maxY: this.area.height }, ...still] };
+    }
+
+    // where a move ends up: lined up with something close by, or on the grid when that's on
+    settleMove(drag, start, dx, dy, event) {
+        const ret = { x: this.snap(start.x + dx, event) - start.x, y: this.snap(start.y + dy, event) - start.y };
+        drag.lines = [];
+        if (!drag.guides || !prefs().smartGuides || event.altKey || this.isSnapping(event)) {
+            return ret;
+        }
+        const { box, others } = drag.guides;
+        const reach = GUIDE_REACH / this.camera.zoom;
+        // an axis the move is locked to stays where it was
+        const gapX = dx ? nearestGuide(shifted(box, dx, dy), others, 'x', reach) : null;
+        const gapY = dy ? nearestGuide(shifted(box, dx, dy), others, 'y', reach) : null;
+        if (gapX !== null) {
+            ret.x = dx + gapX;
+        }
+        if (gapY !== null) {
+            ret.y = dy + gapY;
+        }
+        const settled = shifted(box, ret.x, ret.y);
+        drag.lines = [
+            ...(gapX === null ? [] : matchingGuides(settled, others, 'x')),
+            ...(gapY === null ? [] : matchingGuides(settled, others, 'y')),
+        ];
+
+        return ret;
+    }
+
+    drawGuides(graphics, lines) {
+        graphics.lineStyle(1 / this.camera.zoom, COLOR.guide, 1);
+        for (const { axis, line, box } of lines) {
+            if (axis === 'x') {
+                graphics.lineBetween(line, box.minY, line, box.maxY);
+            } else {
+                graphics.lineBetween(box.minX, line, box.maxX, line);
+            }
+        }
     }
 
     // the grabbed object snaps to the grid and the rest move by the same amount, so the group keeps its layout
@@ -1010,7 +1209,7 @@ export class Viewport {
             }
         }
         const lead = starts.get(grabbed) || starts.values().next().value;
-        this.drag = { kind: 'group', starts, lead, startWorld: world, before: this.editor.snapshot(), moved: false };
+        this.drag = { kind: 'group', guides: this.guidesFor([...starts.keys()]), starts, lead, startWorld: world, before: this.editor.snapshot(), moved: false };
     }
 
     onPointerMove(pointer) {
@@ -1025,6 +1224,10 @@ export class Viewport {
             this.camera.scrollX = drag.scrollX - (pointer.x - drag.startX) / this.camera.zoom;
             this.camera.scrollY = drag.scrollY - (pointer.y - drag.startY) / this.camera.zoom;
 
+            return;
+        }
+        if (drag.kind === 'stamp') {
+            this.stampTo(drag, world);
             return;
         }
         if (drag.kind === 'create' || drag.kind === 'marquee') {
@@ -1045,8 +1248,7 @@ export class Viewport {
             if (!drag.lead) {
                 return;
             }
-            const stepX = this.snap(drag.lead.x + dx, pointer.event) - drag.lead.x;
-            const stepY = this.snap(drag.lead.y + dy, pointer.event) - drag.lead.y;
+            const { x: stepX, y: stepY } = this.settleMove(drag, drag.lead, dx, dy, pointer.event);
             const tidy = (value) => Math.round(value * 1e6) / 1e6;
             const values = new Map();
             for (const [id, start] of drag.starts) {
@@ -1083,7 +1285,10 @@ export class Viewport {
                 return null;
             }
 
-            return { x: this.snap(start.x + dx, event), y: this.snap(start.y + dy, event) };
+            const step = this.settleMove(drag, start, dx, dy, event);
+            const tidy = (value) => Math.round(value * 100) / 100;
+
+            return { x: tidy(start.x + step.x), y: tidy(start.y + step.y) };
         }
         if (drag.kind === 'rotate') {
             const origin = drag.frame.origin;
@@ -1135,6 +1340,10 @@ export class Viewport {
         if (!drag) {
             return;
         }
+        if (drag.kind === 'stamp') {
+            this.editor.endChange(drag.before, drag.isErasing ? 'Erase' : 'Stamp', { live: true });
+            return;
+        }
         if (drag.kind === 'create') {
             let width = Math.abs(drag.x - drag.startX);
             let height = Math.abs(drag.y - drag.startY);
@@ -1176,15 +1385,90 @@ export class Viewport {
         }
     }
 
+    isSnapping(event) {
+        return this.editor.snap !== Boolean(event && event.ctrlKey);
+    }
+
     snap(value, event) {
         const size = this.editor.doc.settings.gridSize || 5;
-        const snapping = this.editor.snap !== Boolean(event && event.ctrlKey);
 
-        return snapping ? Math.round(value / size) * size : Math.round(value * 10) / 10;
+        return this.isSnapping(event) ? Math.round(value / size) * size : Math.round(value * 10) / 10;
+    }
+
+    // copies go on a grid made of the object itself, so they end up edge to edge
+    stampGrid(source) {
+        const box = this.worldBounds({ kind: 'object', id: source.id });
+        const width = Math.max(1, Math.round((box.maxX - box.minX) * 100) / 100);
+        const height = Math.max(1, Math.round((box.maxY - box.minY) * 100) / 100);
+
+        return { box, width, height };
+    }
+
+    stampCell(grid, world) {
+        const column = Math.round((world.x - (grid.box.minX + grid.box.maxX) / 2) / grid.width);
+        const row = Math.round((world.y - (grid.box.minY + grid.box.maxY) / 2) / grid.height);
+
+        return { column, row, box: shifted(grid.box, column * grid.width, row * grid.height) };
+    }
+
+    startStamp(world, isErasing) {
+        const editor = this.editor;
+        const source = editor.stampSource();
+        if (!source) {
+            const object = this.objectAt(world.x, world.y);
+            editor.select(object && object.type !== 'point' ? { kind: 'object', id: object.id } : null);
+            editor.setStatus(editor.stampSource() ? 'Now drag to stamp copies of it' : 'Click the object you want copies of first');
+            return;
+        }
+        this.drag = { kind: 'stamp', source, isErasing, grid: this.stampGrid(source), last: world, before: editor.snapshot() };
+        this.stampTo(this.drag, world);
+    }
+
+    // a fast drag skips over cells, so everything between the last place and this one is filled in
+    stampTo(drag, world) {
+        const { grid, last } = drag;
+        const steps = Math.max(1, Math.ceil(Math.max(Math.abs(world.x - last.x) / grid.width, Math.abs(world.y - last.y) / grid.height) * 2));
+        const cells = new Map();
+        for (let step = 0; step <= steps; step++) {
+            const cell = this.stampCell(grid, { x: last.x + (world.x - last.x) * step / steps, y: last.y + (world.y - last.y) * step / steps });
+            const isInside = cell.box.maxX > 0 && cell.box.maxY > 0 && cell.box.minX < this.area.width && cell.box.minY < this.area.height;
+            if (isInside) {
+                cells.set(cell.column + ',' + cell.row, { x: cell.column * grid.width, y: cell.row * grid.height });
+            }
+        }
+        drag.last = world;
+        this.stampHover = this.stampCell(grid, world).box;
+        this.editor.stampCells(drag.source.id, [...cells.values()], grid, drag.isErasing);
+    }
+
+    drawStamp(graphics, zoom) {
+        const source = this.editor.tool === 'stamp' && this.editor.stampSource();
+        if (!source || !this.stampHover) {
+            return;
+        }
+        const { minX, minY, maxX, maxY } = this.stampHover;
+        const color = this.drag && this.drag.isErasing ? COLOR.erase : COLOR.select;
+        graphics.fillStyle(color, 0.18).fillRect(minX, minY, maxX - minX, maxY - minY);
+        graphics.lineStyle(1.5 / zoom, color, 1).strokeRect(minX, minY, maxX - minX, maxY - minY);
+    }
+
+    // what the player sees first when the camera follows something
+    drawFirstView(graphics, data, zoom) {
+        const { doc, project } = this.editor;
+        if (!doc || !followedObject(doc)) {
+            return;
+        }
+        const view = this.editor.firstView();
+        if (view.width >= data.width && view.height >= data.height) {
+            return;
+        }
+        haloStroke(graphics, 1.5 / zoom, COLOR.view, zoom, () => graphics.strokeRect(0, 0, Math.min(view.width, data.width), Math.min(view.height, data.height)));
     }
 
     updateHover(world) {
         const editor = this.editor;
+        const stamped = editor.tool === 'stamp' && this.area ? editor.stampSource() : null;
+        this.stampHover = stamped ? this.stampCell(this.stampGrid(stamped), world).box : null;
         if (editor.tool === 'pan') {
             this.hover = null;
             this.element.style.cursor = 'grab';
@@ -1236,7 +1520,7 @@ export class Viewport {
         const major = Math.round(pos / step) % 5 === 0;
         const axis = Math.abs(pos) < step / 2;
         const alpha = axis ? 0.3 : major ? 0.12 : 0.055;
-        graphics.lineStyle(1 / this.camera.zoom, 0xffffff, alpha);
+        graphics.lineStyle(1 / this.camera.zoom, hexNumber(sceneLook().line), alpha);
         if (vertical) {
             graphics.lineBetween(pos, view.y, pos, view.bottom);
             return;
@@ -1275,6 +1559,7 @@ export class Viewport {
             }
         }
         this.drawAreaFrame(graphics, data);
+        this.drawFirstView(graphics, data, zoom);
 
         const selection = this.editor.selection;
         if (this.hover && !selectionIncludes(selection, this.hover)) {
@@ -1288,11 +1573,17 @@ export class Viewport {
         for (const id of many ? selection.ids : []) {
             this.drawBox({ kind: 'object', id });
         }
-        if (selection && !many && !this.editingId) {
+        if (selection && !many && this.editor.tool === 'stamp') {
+            this.drawBox(selection);
+        } else if (selection && !many && !this.editingId) {
             this.drawGizmo(selection);
         }
+        this.drawStamp(graphics, zoom);
 
         const drag = this.drag;
+        if (drag && drag.lines) {
+            this.drawGuides(graphics, drag.lines);
+        }
         if (drag && (drag.kind === 'create' || drag.kind === 'marquee')) {
             const x = Math.min(drag.x, drag.startX);
             const y = Math.min(drag.y, drag.startY);
@@ -1307,10 +1598,11 @@ export class Viewport {
     drawAreaFrame(graphics, data) {
         const zoom = this.camera.zoom;
         const active = !this.editor.selection;
-        const color = active ? COLOR.select : 0xffffff;
+        const line = sceneLook().line;
+        const color = active ? COLOR.select : hexNumber(line);
         graphics.lineStyle((active ? 2 : 1) / zoom, color, active ? 1 : 0.45).strokeRect(0, 0, data.width, data.height);
         this.areaLabel.setText(`${this.editor.active}  ${data.width}×${data.height}`);
-        this.areaLabel.setColor(active ? '#' + color.toString(16).padStart(6, '0') : 'rgba(255, 255, 255, 0.6)');
+        this.areaLabel.setColor(active ? '#' + color.toString(16).padStart(6, '0') : rgba(line, 0.65));
         this.areaLabel.setScale(1 / zoom);
         this.areaLabel.setPosition(0, -6 / zoom);
     }
@@ -1323,7 +1615,7 @@ export class Viewport {
         const bottom = view.bottom + 2;
         const midTop = Math.max(top, 0);
         const midHeight = Math.min(bottom, data.height) - midTop;
-        graphics.fillStyle(0x000000, 0.38);
+        graphics.fillStyle(0x000000, sceneLook().line === '#000000' ? 0.05 : 0.38);
         const strips = [
             [top < 0, left, top, right - left, -top],
             [bottom > data.height, left, data.height, right - left, bottom - data.height],

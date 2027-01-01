@@ -15,7 +15,8 @@ const TRASH_DIR = path.join(PROJECTS_DIR, '.trash');
 const MAX_BODY = 30 * 1024 * 1024;
 const SIZE_LIMIT = 8192;
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
-const ASSET_FILE = /\.(png|jpe?g|gif|webp|json)$/i;
+const SOUND_FILE = /\.(mp3|ogg|wav|m4a)$/i;
+const ASSET_FILE = /\.(png|jpe?g|gif|webp|json|mp3|ogg|wav|m4a)$/i;
 const UNSAFE_NAME = /[\x00-\x1f\\:*?"<>|#%]+/g;
 const SCENE_NAME = /^[A-Za-z_$][\w$]*$/;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
@@ -23,6 +24,7 @@ const TYPES = {
     '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
     '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
     '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8',
+    '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.m4a': 'audio/mp4',
 };
 
 function readOptions() {
@@ -443,6 +445,10 @@ function createProject(name, body) {
     }
     project.startScene = project.startScene || project.scenes[0].name;
     fs.mkdirSync(path.join(directory, 'assets'), { recursive: true });
+    if(built.assets) {
+        fs.cpSync(path.join(PUBLIC_DIR, built.assets), path.join(directory, 'assets'), { recursive: true });
+    }
+
     writeJson(path.join(directory, 'project.json'), project);
 
     return slug;
@@ -629,6 +635,13 @@ function sendFile(response, file) {
     fs.createReadStream(file).pipe(response);
 }
 
+// the game inside the editor reports its messages and errors, the exported file itself stays clean
+function sendWatchedGame(response, file) {
+    const page = fs.readFileSync(file, 'utf8').replace('<head>', '<head>\n<script src="/js/play-hook.js"></script>');
+    response.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-cache' });
+    response.end(page);
+}
+
 function openWithSystem(target) {
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     execFile(opener, [target], () => {});
@@ -754,7 +767,7 @@ async function sceneCode({ request, ctx }) {
 async function uploadAsset({ request, url, ctx }) {
     const name = path.basename(url.searchParams.get('name') || '').replace(UNSAFE_NAME, '_');
     if (!ASSET_FILE.test(name)) {
-        throw httpError(400, 'only png, jpg, gif and webp images, and atlas .json files');
+        throw httpError(400, 'only png, jpg, gif and webp images, atlas .json files, and mp3, ogg, wav and m4a sounds');
     }
     writeFile(path.join(ctx.directory, 'assets', name), await readBody(request));
 
@@ -867,6 +880,7 @@ const PROJECT_ROUTES = {
         return { saved: true };
     },
     'GET assets': ({ ctx }) => looseImages(ctx.directory),
+    'GET sounds': ({ ctx }) => listFiles(path.join(ctx.directory, 'assets'), SOUND_FILE).map((file) => ({ name: file, url: 'assets/' + file })),
     'GET atlases': ({ ctx }) => listAtlases(path.join(ctx.directory, 'assets')),
     'POST assets': uploadAsset,
     'POST export': ({ ctx }) => exportProject(ctx.slug),
@@ -921,6 +935,10 @@ async function handle(request, response) {
             response.end(flat);
 
             return;
+        }
+
+        if (url.searchParams.has('editor') && parts.slice(2).join('/') === 'export/index.html' && fs.existsSync(file)) {
+            return sendWatchedGame(response, file);
         }
 
         return sendFile(response, file);

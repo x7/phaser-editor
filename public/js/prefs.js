@@ -3,21 +3,21 @@ import { h, store, hexToRgb, rgba } from './ui.js';
 const KEY = 'pse:prefs';
 
 export const THEMES = {
-    dark: { label: 'Dark', swatch: ['#111113', '#19191c', '#2a2a2f'] },
-    midnight: { label: 'Midnight', swatch: ['#0a0c11', '#12151c', '#222736'] },
-    graphite: { label: 'Graphite', swatch: ['#1e1e20', '#28282b', '#3a3a3f'] },
-    light: { label: 'Light', swatch: ['#e9e9ec', '#ffffff', '#ececef'] },
+    dark: { label: 'Dark', swatch: ['#111113', '#1a1a1d', '#35353b'] },
+    midnight: { label: 'Midnight', swatch: ['#0b0d13', '#141822', '#2e3548'] },
+    graphite: { label: 'Graphite', swatch: ['#1f1f22', '#2a2a2e', '#47474e'] },
+    light: { label: 'Light', swatch: ['#ededf0', '#ffffff', '#dcdce1'] },
 };
 
-export const ACCENTS = ['#f0a63c', '#e0574f', '#9cbb5b', '#4bb3a8', '#5f97cf', '#a58bd6', '#cf86b8', '#dcd8cf'];
+export const ACCENTS = ['#2f6fed', '#8159dd', '#d1497f', '#d9503f', '#f0a63c', '#3f9d63', '#20949a', '#71717c'];
 
 export const DEFAULTS = {
     theme: 'dark',
-    accent: '#f0a63c',
+    accent: '#2f6fed',
     fontSize: 13,
     density: 'normal',
     viewportBackground: 'grid',
-    viewportColor: '#0d0d0f',
+    viewportColor: '#151517',
     dimOutside: true,
     gridColor: '#ffffff',
     gridOpacity: 0.07,
@@ -28,15 +28,18 @@ export const DEFAULTS = {
     zoomSpeed: 1.15,
     nudge: 10,
     pasteOffset: 10,
+    smartGuides: true,
+    playAnimations: true,
+    playIn: 'editor',
     autosave: 30,
     thumbnails: true,
     reopenScene: true,
     showStatusPointer: true,
-    homeView: 'list',
-    version: 2,
+    homeView: 'grid',
+    version: 3,
 };
 
-const OLD_DEFAULTS = { accent: ['#3b82f6', '#e8a13a'], fontSize: [12], viewportColor: ['#131417', '#0f0f0f'], viewportBackground: ['solid'], autosave: [0] };
+const OLD_DEFAULTS = { accent: ['#3b82f6', '#e8a13a', '#f0a63c'], fontSize: [12], viewportColor: ['#131417', '#0f0f0f', '#0d0d0f'], viewportBackground: ['solid'], autosave: [0], homeView: ['list'] };
 
 let current = load();
 const listeners = new Set();
@@ -68,6 +71,15 @@ function changed() {
     for (const listener of listeners) {
         listener(current);
     }
+}
+
+// the scene view follows a light theme too, unless someone picked a colour for it
+export function sceneLook() {
+    const isLight = current.theme === 'light' && current.viewportColor === DEFAULTS.viewportColor;
+    const background = isLight ? '#e7e7ea' : current.viewportColor;
+    const [r, g, b] = hexToRgb(background);
+
+    return { background, line: 0.299 * r + 0.587 * g + 0.114 * b > 140 ? '#000000' : '#ffffff' };
 }
 
 export function setPref(key, value) {
@@ -152,11 +164,14 @@ export function apply() {
     root.dataset.theme = theme;
     root.dataset.density = current.density;
     root.style.setProperty('--accent', accent);
-    root.style.setProperty('--accent-2', mix(accent, light ? '#000000' : '#ffffff', 0.18));
-    root.style.setProperty('--accent-soft', rgba(accent, light ? 0.14 : 0.2));
+    root.style.setProperty('--accent-2', mix(accent, light ? '#000000' : '#ffffff', 0.12));
+    root.style.setProperty('--accent-text', mix(accent, light ? '#000000' : '#ffffff', light ? 0.14 : 0.48));
+    root.style.setProperty('--accent-soft', rgba(accent, light ? 0.11 : 0.22));
     root.style.setProperty('--on-accent', contrastText(accent));
     root.style.setProperty('--ui-font', current.fontSize + 'px');
-    root.style.setProperty('--viewport-color', current.viewportColor);
+    const look = sceneLook();
+    root.style.setProperty('--viewport-color', look.background);
+    root.style.setProperty('--viewport-line', hexToRgb(look.line).join(', '));
 }
 
 export function formControls(get, set) {
@@ -264,7 +279,7 @@ export function prefsSections() {
         { id: 'appearance', title: 'Appearance', rows: [
             field('Theme', themePicker()),
             field('Accent colour', accentPicker(), 'Selection, buttons and highlights.'),
-            field('Interface text', select('fontSize', [[11, 'Small (11 px)'], [12, 'Default (12 px)'], [13, 'Large (13 px)'], [14, 'Larger (14 px)']], Number)),
+            field('Interface text', select('fontSize', [[11, 'Smaller (11 px)'], [12, 'Small (12 px)'], [13, 'Default (13 px)'], [14, 'Large (14 px)']], Number)),
             field('Density', segmented('density', [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]), 'Height of rows in the outline and inspector.'),
         ] },
         { id: 'viewport', title: 'Scene view', rows: [
@@ -276,12 +291,15 @@ export function prefsSections() {
             field('Grid size for new scenes', number('gridSize', 1, 512, { fallback: DEFAULTS.gridSize }), 'Pixels. Each scene can change its own in the inspector.'),
             field('Show grid on open', toggle('gridOnStart')),
             field('Snap on open', toggle('snapOnStart')),
+            field('Play animations', toggle('playAnimations'), 'Animated sprites and objects with a motion move in the scene view too.'),
             field('Mouse wheel', select('wheel', [['zoom', 'Zooms'], ['pan', 'Pans (Ctrl + wheel zooms)']])),
             field('Zoom step', select('zoomSpeed', [[1.08, 'Fine'], [1.15, 'Normal'], [1.3, 'Fast']], Number)),
         ] },
         { id: 'editing', title: 'Editing', rows: [
             field('Shift + arrow nudge', number('nudge', 2, 200, { fallback: DEFAULTS.nudge }), 'Pixels moved by Shift + arrow keys.'),
             field('Paste / duplicate offset', number('pasteOffset', 0, 200, { fallback: DEFAULTS.pasteOffset })),
+            field('Line up while dragging', toggle('smartGuides'), 'Snaps to the edges and centres of other objects. Hold Alt to move freely.'),
+            field('Play opens the game', select('playIn', [['editor', 'In the editor'], ['tab', 'In a new tab']])),
             field('Autosave', select('autosave', [[0, 'Off'], [30, 'Every 30 seconds'], [60, 'Every minute'], [300, 'Every 5 minutes']], Number)),
             field('Save scene thumbnails', toggle('thumbnails'), 'Used by the projects page.'),
             field('Reopen the last scene', toggle('reopenScene'), 'Otherwise a project opens on its start scene.'),

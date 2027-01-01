@@ -99,7 +99,160 @@ export function imageKind(object) {
         return 'Tile sprite';
     }
 
+    if(object.anim) {
+        return 'Sprite';
+    }
+
     return null;
+}
+
+export const ANIMATION_RATE = 12;
+
+// run_01, run_02 and run_03 in an atlas are the frames of one animation called run
+export function atlasAnimations(atlas) {
+    const groups = new Map();
+    for(const { name } of (atlas && atlas.frames) || []) {
+        const match = /^(.*?)[\s_.-]*\(?(\d+)\)?$/.exec(name.replace(/\.(png|jpe?g|webp|gif)$/i, ''));
+        if(!match) {
+            continue;
+        }
+
+        const group = match[1] || 'frames';
+        groups.set(group, [...(groups.get(group) || []), { name, number: Number(match[2]) }]);
+    }
+
+    const file = ((atlas && atlas.url) || '').split('/').pop().replace(/\.json$/i, '');
+
+    return [...groups].filter(([, frames]) => frames.length > 1).map(([name, frames]) => ({
+        name,
+        // every scene of a game shares its animations, so the atlas is part of the key
+        key: `${file}:${name}`,
+        frames: frames.sort((a, b) => a.number - b.number).map((frame) => frame.name),
+    }));
+}
+
+export function animationOf(object, atlas) {
+    if(object.type !== 'image' || !object.anim || !object.frame || hasOwnSize(object)) {
+        return null;
+    }
+
+    return atlasAnimations(atlas).find((animation) => animation.name === object.anim) || null;
+}
+
+// ready-made movements: an object goes there and back again for as long as the scene runs
+export const MOTIONS = {
+    float: { label: 'Up and down', amount: 12, unit: 'px', seconds: 1.5 },
+    slide: { label: 'Side to side', amount: 60, unit: 'px', seconds: 2 },
+    pulse: { label: 'Grow and shrink', amount: 10, unit: '%', seconds: 0.8 },
+    sway: { label: 'Rock', amount: 8, unit: '°', seconds: 1.2 },
+    fade: { label: 'Fade out and in', amount: 60, unit: '%', seconds: 1 },
+    spin: { label: 'Spin', seconds: 4 },
+    spinBack: { label: 'Spin backwards', seconds: 4 },
+};
+
+export function canMove(object) {
+    return object.type !== 'point' && object.type !== 'zone';
+}
+
+// a static body stays where it is when its object moves, so the two would come apart
+export function isHeldByBody(object, physics) {
+    return physics === 'arcade' && object.body === 'static' && ['float', 'slide'].includes(object.motion);
+}
+
+export function motionOf(object, physics) {
+    const motion = MOTIONS[object.motion];
+    const isFadeTaken = object.motion === 'fade' && cornerAlpha(object);
+    if(!motion || !canMove(object) || isFadeTaken || isHeldByBody(object, physics)) {
+        return null;
+    }
+
+    return {
+        kind: object.motion,
+        amount: object.motionAmount ?? motion.amount,
+        seconds: object.motionTime || motion.seconds,
+        delay: object.motionDelay || 0,
+    };
+}
+
+export const CONTROLS = {
+    platformer: { label: 'Player: run and jump', isPlayer: true, speed: 220, jump: 520 },
+    topdown: { label: 'Player: walk in every direction', isPlayer: true, speed: 200 },
+    patrol: { label: 'Enemy: walk back and forth', speed: 60 },
+    chase: { label: 'Enemy: chase the player', speed: 90, range: 320 },
+};
+
+// the player needs a body that can move, without one there is nothing to steer
+export function isPlayer(object) {
+    return Boolean(CONTROLS[object.controls] && CONTROLS[object.controls].isPlayer);
+}
+
+// everything a rule names besides the object it belongs to
+export function ruleRefs(rule) {
+    const target = rule.target && rule.target.kind === 'object' ? rule.target.ref : null;
+
+    return [target, rule.by, rule.to, rule.onlyIf && rule.onlyIf.ref].filter(Boolean);
+}
+
+export function renameRuleRefs(rule, ids) {
+    const renamed = (id) => ids.get(id) || id;
+    if(rule.target && rule.target.kind === 'object') {
+        rule.target.ref = renamed(rule.target.ref);
+    }
+
+    if(rule.by) {
+        rule.by = renamed(rule.by);
+    }
+
+    if(rule.to) {
+        rule.to = renamed(rule.to);
+    }
+
+    if(rule.onlyIf) {
+        rule.onlyIf.ref = renamed(rule.onlyIf.ref);
+    }
+}
+
+// both change a number inside a text
+export function isNumberAction(action) {
+    return action === 'add' || action === 'set';
+}
+
+export const COMPARES = { atLeast: '>=', atMost: '<=', exactly: '===' };
+
+export function isTimer(event) {
+    return event === 'after' || event === 'every';
+}
+
+// the last number in a text, or null
+export function numberInText(text) {
+    const found = String(text || '').match(/-?\d+(?!.*\d)/);
+
+    return found ? Number(found[0]) : null;
+}
+
+// both are about one object meeting another
+export function isTouch(event) {
+    return event === 'touch' || event === 'stomp';
+}
+
+export function controlsOf(object, physics) {
+    const controls = CONTROLS[object.controls];
+    if(!controls || !canMove(object) || physics !== 'arcade' || object.body !== 'dynamic') {
+        return null;
+    }
+
+    return {
+        kind: object.controls,
+        speed: object.controlSpeed || controls.speed,
+        jump: object.controlJump || controls.jump,
+        range: object.controlRange || controls.range,
+    };
+}
+
+export function followedObject(doc) {
+    const id = doc.settings && doc.settings.follow;
+
+    return (id && doc.objects.find((object) => object.id === id && object.type !== 'point')) || null;
 }
 
 export const PADDING_KEYS = ['paddingLeft', 'paddingTop', 'paddingRight', 'paddingBottom'];

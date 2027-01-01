@@ -1,16 +1,22 @@
-import { $, h, icon, api, store, plural, relativeTime, modal, confirmDialog, promptDialog, contextMenu, closeMenu } from './ui.js';
+import { $, h, icon, api, store, keyText, plural, relativeTime, modal, confirmDialog, promptDialog, contextMenu, closeMenu } from './ui.js';
 import { Viewport, isTyping, sameSelection, unionBounds } from './viewport.js';
-import { editor, TYPE_NAMES, round, projectFileUrl } from './state.js';
+import { editor, TYPE_NAMES, round, projectFileUrl, pictureUrl, replaced } from './state.js';
 import { renderOutline, watchOutline } from './outline.js';
 import { inspector } from './inspector.js';
+import { bindPanels, panelsHidden, pickLibrary, showLibrary, togglePanels } from './panels.js';
+import { bindPlayer, isPlaying, startGame, stopGame } from './player.js';
 import { prefs, onPrefs, prefsSections, resetPrefs, setPref, formControls, THEMES } from './prefs.js';
 import { SHORTCUTS, shortcutTable } from './shortcuts.js';
-import { SCENE_SIZES, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, className, emptyScene, keyOwner, sceneNamed, SCENE_ACTIONS } from './shared.js';
+import { SCENE_SIZES, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, className, emptyScene, followedObject, keyOwner, sceneNamed, SCENE_ACTIONS, ruleRefs, renameRuleRefs } from './shared.js';
 import { frameCanvas, resetFrames } from './frames.js';
+import { drawPicture, editPicture } from './draw.js';
+import { makeSound } from './sound-maker.js';
 import { docs, highlight, openDoc, showScene, closeDoc, refreshDocs, flushWrites, DOC_ICONS } from './docs.js';
 
 const HISTORY_LIMIT = 300;
+const HISTORY_SHOWN = 14;
 const CLIPBOARD_KEY = 'pse:clipboard';
+const SOUND_FILE = /\.(mp3|ogg|wav|m4a)$/i;
 
 const projectUrl = () => '/api/projects/' + encodeURIComponent(editor.project.slug);
 
@@ -55,9 +61,17 @@ Object.assign(editor, {
         this.snap = Boolean(prefs().snapOnStart);
         this.viewport = new Viewport($('#viewport'), this);
         bindToolbar();
+        bindPanels(() => this.viewport.resized());
         bindMenus();
         applyEditorPrefs();
         onPrefs(applyEditorPrefs);
+        // first, so it can keep keys away from the scene while the game runs
+        bindPlayer({
+            restart: () => this.play(),
+            // no need to keep drawing the scene behind the game
+            started: () => this.viewport.game.loop.sleep(),
+            stopped: () => this.viewport.game.loop.wake(),
+        });
         bindKeyboard();
         bindBlocks();
         inspector.watch();
@@ -70,6 +84,7 @@ Object.assign(editor, {
             this.scenes.set(scene.name, newSceneState(normalizeDoc(await api.get(sceneUrl(scene.name)))));
         }));
         await this.loadAssets();
+        pickLibrary(this.assets.length > 0 || this.atlases.length > 0 || this.sounds.length > 0);
         await this.loadCodeFiles();
         const asked = new URLSearchParams(window.location.search).get('scene');
         const last = asked || (prefs().reopenScene ? store.get('pse:scene:' + slug) : null);
@@ -524,17 +539,37 @@ Object.assign(editor, {
         this.travel('redo', 'undo', 'Redo');
     },
 
-    travel(fromKey, toKey, word) {
+    travel(fromKey, toKey, word, count = 1) {
         const state = this.activeState();
-        const step = state[fromKey].pop();
-        if (!step) {
+        const steps = Math.min(count, state[fromKey].length);
+        if (!steps) {
             return;
         }
-        state[toKey].push({ data: this.snapshot(), label: step.label });
-        state.doc = this.doc = normalizeDoc(JSON.parse(step.data));
+        let data = this.snapshot();
+        let label = '';
+        for (let idx = 0; idx < steps; idx++) {
+            const step = state[fromKey].pop();
+            state[toKey].push({ data, label: step.label });
+            ({ data, label } = step);
+        }
+        state.doc = this.doc = normalizeDoc(JSON.parse(data));
         state.version++;
         this.afterChange();
-        this.setStatus(word + ': ' + step.label);
+        this.setStatus(steps === 1 ? word + ': ' + label : `${word}: ${steps} steps`);
+    },
+
+    // newest first: what was undone, where the scene is now, and the steps before that
+    historyItems() {
+        const { undo, redo } = this.activeState();
+        const ahead = redo.slice(-HISTORY_SHOWN).map((step, idx, list) => ({
+            label: step.label, checked: false, className: 'undone', run: () => this.travel('redo', 'undo', 'Redo', list.length - idx),
+        }));
+        const past = undo.slice(-HISTORY_SHOWN).reverse().map((step, idx) => ({
+            label: step.label, checked: idx === 0, run: () => this.travel('undo', 'redo', 'Undo', idx),
+        }));
+        const start = { label: 'How it was opened', checked: !undo.length, run: () => this.travel('undo', 'redo', 'Undo', undo.length) };
+
+        return [...ahead, ...past, undo.length > HISTORY_SHOWN ? null : start];
     },
 
     isDirty(name = this.active) {
@@ -667,10 +702,49 @@ Object.assign(editor, {
     },
 
     async loadAssets() {
-        [this.assets, this.atlases] = await Promise.all([api.get(projectUrl() + '/assets'), api.get(projectUrl() + '/atlases')]);
+        [this.assets, this.atlases, this.sounds] = await Promise.all(['/assets', '/atlases', '/sounds'].map((list) => api.get(projectUrl() + list)));
         resetFrames();
         renderBlocks();
         refreshDocs();
+    },
+
+    // the first name that's free, like hero.png, hero2.png
+    freeAssetName(name, ending) {
+        const base = name.trim().replace(/\.\w+$/, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'file';
+        const files = [...this.assets, ...this.sounds, ...this.atlases].map((file) => file.url);
+        const taken = new Set([...files, ...this.atlases.flatMap((atlas) => atlas.images)].map((url) => url.toLowerCase()));
+        const isTaken = (file) => taken.has(`assets/${file}`.toLowerCase());
+        let count = 1;
+        let file = `${base}.${ending}`;
+        while (isTaken(file)) {
+            count++;
+            file = `${base}${count}.${ending}`;
+        }
+
+        return file;
+    },
+
+    // returns its address in the project, or null
+    async saveAsset(name, file) {
+        try {
+            const { url } = await api.request('POST', projectUrl() + '/assets?name=' + encodeURIComponent(name), file);
+            replaced.set(url, (replaced.get(url) || 0) + 1);
+            const isNew = ![...this.assets, ...this.sounds].some((file) => file.url === url);
+            await this.loadAssets();
+            this.forgetReplaced([url]);
+            if (isNew) {
+                showLibrary('blocks');
+            }
+            renderOutline(true);
+            inspector.render();
+            this.setStatus('Saved ' + name, 'ok');
+
+            return url;
+        } catch (error) {
+            this.setStatus('Could not save it: ' + error.message, 'error');
+
+            return null;
+        }
     },
 
     forgetReplaced(urls) {
@@ -692,16 +766,19 @@ Object.assign(editor, {
         }
         const ids = new Set(objects.map((object) => object.id));
         this.change(objects.length === 1 ? 'Delete ' + objects[0].name : `Delete ${objects.length} objects`, (doc) => {
-            doc.objects = doc.objects.filter((item) => !ids.has(item.id));
-            for(const list of doc.lists) {
-                list.objects = list.objects.filter((id) => !ids.has(id));
-            }
-
-            doc.interactions = doc.interactions.filter((rule) =>
-                !(rule.source.kind === 'object' && ids.has(rule.source.ref)) &&
-                !(rule.target && rule.target.kind === 'object' && ids.has(rule.target.ref)));
+            this.removeObjects(doc, ids);
         });
         this.select(null);
+    },
+
+    removeObjects(doc, ids) {
+        doc.objects = doc.objects.filter((item) => !ids.has(item.id));
+        for(const list of doc.lists) {
+            list.objects = list.objects.filter((id) => !ids.has(id));
+        }
+
+        doc.interactions = doc.interactions.filter((rule) =>
+            !(rule.source.kind === 'object' && ids.has(rule.source.ref)) && !ruleRefs(rule).some((id) => ids.has(id)));
     },
 
     // the interactions and lists these objects are part of, kept apart from the objects in the scene
@@ -711,7 +788,7 @@ Object.assign(editor, {
 
         return {
             scene: this.active,
-            rules: this.doc.interactions.filter((rule) => has(rule.source) || has(rule.target)),
+            rules: this.doc.interactions.filter((rule) => has(rule.source) || ruleRefs(rule).some((id) => ids.has(id))),
             lists: this.doc.lists.map((list) => ({ id: list.id, objects: list.objects.filter((id) => ids.has(id)) })).filter((list) => list.objects.length),
         };
     },
@@ -723,9 +800,9 @@ Object.assign(editor, {
             const target = rule.target && rule.target.kind === 'object' ? rule.target : null;
             if (!copies.has(rule.source.ref)) {
                 // another object acts on this one: only a cut moves that over, a copy leaves it with the original
-                const moved = links.cut && sameScene && this.objectById(rule.source.ref) && !this.objectById(target.ref);
+                const moved = links.cut && sameScene && this.objectById(rule.source.ref) && ruleRefs(rule).some((id) => !this.objectById(id));
                 if (moved && !doc.interactions.some((item) => item.id === rule.id)) {
-                    target.ref = copies.get(target.ref);
+                    renameRuleRefs(rule, copies);
                     doc.interactions.push(rule);
                 }
                 continue;
@@ -735,9 +812,7 @@ Object.assign(editor, {
             }
             rule.id = 'r' + doc.nextId++;
             rule.source.ref = copies.get(rule.source.ref);
-            if (target) {
-                target.ref = copies.get(target.ref) || target.ref;
-            }
+            renameRuleRefs(rule, copies);
             doc.interactions.push(rule);
         }
         for (const { id, objects } of sameScene ? links.lists : []) {
@@ -1078,6 +1153,58 @@ Object.assign(editor, {
         }
         const cursors = { select: '', translate: '', pan: 'grab' };
         this.viewport.element.style.cursor = cursors[tool] ?? 'crosshair';
+        if (tool === 'stamp' && !this.stampSource()) {
+            this.setStatus('Click the object you want copies of');
+        }
+    },
+
+    stampSource() {
+        const object = this.selectedObject();
+
+        return object && object.type !== 'point' ? object : null;
+    },
+
+    stampCells(id, cells, grid, isErasing) {
+        const source = this.objectById(id);
+        const look = (object) => [object.type, object.asset, object.frame, object.fill, object.text].join('|');
+        const at = ({ x, y }) => this.doc.objects.filter((object) => look(object) === look(source)
+            && Math.abs(object.x - source.x - x) < grid.width / 4 && Math.abs(object.y - source.y - y) < grid.height / 4);
+        const before = this.doc.objects.length;
+        if (isErasing) {
+            const gone = cells.flatMap(at).filter((object) => object !== source);
+            this.removeObjects(this.doc, new Set(gone.map((object) => object.id)));
+        }
+        for (const cell of isErasing ? [] : cells.filter((item) => !at(item).length)) {
+            this.addStamp(source, cell);
+        }
+        if (this.doc.objects.length === before) {
+            return;
+        }
+        this.viewport.syncObjects(this.doc);
+        this.activeState().version++;
+        updateSaveState();
+    },
+
+    // right above the original, so a floor stays behind the player
+    addStamp(source, { x, y }) {
+        const copy = JSON.parse(JSON.stringify(source));
+        copy.id = 'o' + this.doc.nextId++;
+        copy.name = this.uniqueName(source.name);
+        copy.x = round(source.x + x);
+        copy.y = round(source.y + y);
+        delete copy.locked;
+        this.doc.objects.splice(this.doc.objects.indexOf(source) + 1, 0, copy);
+        this.copyLinks(this.doc, this.linksOf([source]), new Map([[source.id, copy.id]]));
+    },
+
+    // how much of the scene fits on screen when the camera follows something
+    firstView() {
+        const settings = this.project.settings || {};
+        const start = this.project.scenes.find((scene) => scene.name === this.project.startScene) || this.area;
+        const size = { width: settings.width || start.width, height: settings.height || start.height };
+        const zoom = Math.max(size.width / this.area.width, size.height / this.area.height) * (this.doc.settings.followZoom || 1);
+
+        return { width: size.width / zoom, height: size.height / zoom };
     },
 
     async saveAll(silent = false) {
@@ -1089,7 +1216,7 @@ Object.assign(editor, {
                 await api.send('PUT', sceneUrl(name), state.doc);
                 state.savedVersion = version;
             }
-            const thumb = prefs().thumbnails ? await this.viewport.captureThumbnail(480) : null;
+            const thumb = prefs().thumbnails && !isPlaying() ? await this.viewport.captureThumbnail(480) : null;
             if (thumb) {
                 await api.upload(projectUrl() + '/thumbs/' + encodeURIComponent(this.active), thumb).catch(() => {});
             }
@@ -1130,12 +1257,27 @@ Object.assign(editor, {
         return result;
     },
 
+    gameUrl() {
+        return `/projects/${encodeURIComponent(this.project.slug)}/export/index.html?scene=${encodeURIComponent(className(this.active))}`;
+    },
+
     async play(ready = null) {
+        if (prefs().playIn === 'tab') {
+            await this.playInTab(ready);
+            return;
+        }
+        await ready;
+        if (await this.exportGame(true)) {
+            startGame(this.gameUrl(), 'Playing ' + this.active);
+        }
+    },
+
+    async playInTab(ready = null) {
         // the tab has to open on the key press itself, or the browser blocks it as a pop-up
         const tab = window.open('about:blank', '_blank');
         await ready;
         const result = await this.exportGame(true);
-        const url = `/projects/${encodeURIComponent(this.project.slug)}/export/index.html?scene=${encodeURIComponent(className(this.active))}`;
+        const url = this.gameUrl();
         if (!result) {
             tab?.close();
             return;
@@ -1177,8 +1319,8 @@ Object.assign(editor, {
     async uploadFiles(files, dropPoint) {
         const uploaded = [];
         for (const file of files) {
-            if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type) && !/\.json$/i.test(file.name)) {
-                this.setStatus(file.name + ' is not an image (png, jpg, gif, webp) or an atlas .json', 'error');
+            if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type) && !/\.json$/i.test(file.name) && !SOUND_FILE.test(file.name)) {
+                this.setStatus(file.name + ' is not an image (png, jpg, gif, webp), a sound (mp3, ogg, wav, m4a) or an atlas .json', 'error');
                 continue;
             }
             try {
@@ -1188,6 +1330,7 @@ Object.assign(editor, {
                 this.setStatus('Upload failed: ' + error.message, 'error');
             }
         }
+        uploaded.forEach((url) => replaced.set(url, (replaced.get(url) || 0) + 1));
         await this.loadAssets();
         this.forgetReplaced(uploaded);
         // every dropped image lands in the scene, an atlas and its page image only go to Blocks
@@ -1198,8 +1341,14 @@ Object.assign(editor, {
             this.selectObjects(ids);
             return;
         }
+        // the lists of sounds in the inspector
+        inspector.render();
         if (uploaded.length) {
-            this.setStatus('Added - drag a block into the scene to place it', 'ok');
+            showLibrary('blocks');
+        }
+        if (uploaded.length) {
+            const onlySounds = uploaded.every((url) => SOUND_FILE.test(url));
+            this.setStatus(onlySounds ? 'Added - play it from an interaction, or as music in the scene settings' : 'Added - drag a block into the scene to place it', 'ok');
         }
     },
 
@@ -1342,27 +1491,26 @@ function fileRow(kind, path, title, ...children) {
 
 function renderFiles() {
     const scenes = editor.project.scenes.map((scene) => sceneItem(scene, 'file',
-        icon('scene'),
+        icon('scene', 'scene'),
         h('span', { class: 'file-name' }, scene.name, h('span', { class: 'ext' }, '.scene')),
-        scene.name === editor.project.startScene ? h('span', { class: 'file-tag', title: 'The game starts here' }, 'start') : null,
+        scene.name === editor.project.startScene ? h('span', { class: 'file-tag', title: 'The game starts here' }, 'Start') : null,
         h('span', { class: 'file-meta' }, scene.problem ? 'damaged' : `${scene.width}×${scene.height}`)));
-    const base = projectFileUrl();
     const images = editor.assets.map((asset) => fileRow('image', asset.url, asset.name,
-        h('span', { class: 'file-thumb' }, h('img', { src: base + asset.url, alt: '' })),
+        h('span', { class: 'file-thumb' }, h('img', { src: pictureUrl(asset.url), alt: '' })),
         h('span', { class: 'file-name' }, asset.name)));
     const atlases = editor.atlases.map((atlas) => fileRow('atlas', atlas.url, atlas.name,
-        icon('template'),
+        icon('template', 'atlas'),
         h('span', { class: 'file-name' }, atlas.name),
         h('span', { class: 'file-meta' }, atlas.missing.length ? 'page missing' : plural(atlas.frames.length, 'frame'))));
     const assets = [...images, ...atlases];
     const code = (editor.codeFiles || []).map((file) => fileRow('code', file.path, file.path.split('/').pop(),
-        icon('code'),
+        icon('code', 'code'),
         h('span', { class: 'file-name' }, file.path.replace(/\.\w+$/, ''), h('span', { class: 'ext' }, file.path.match(/\.\w+$/)[0])),
         h('span', { class: 'file-meta' }, relativeTime(file.modified))));
     $('#files').replaceChildren(
-        h('div', { class: 'file-group' }, 'scenes'), ...scenes,
-        h('div', { class: 'file-group' }, 'assets'), ...(assets.length ? assets : [h('div', { class: 'file quiet' }, 'no images yet')]),
-        h('div', { class: 'file-group' }, 'code'), ...(code.length ? code : [h('div', { class: 'file quiet' }, 'save to generate')]));
+        h('div', { class: 'file-group' }, 'Scenes'), ...scenes,
+        h('div', { class: 'file-group' }, 'Images'), ...(assets.length ? assets : [h('div', { class: 'file quiet' }, 'No images yet')]),
+        h('div', { class: 'file-group' }, 'Code'), ...(code.length ? code : [h('div', { class: 'file quiet' }, 'Save to create the game\'s code')]));
 }
 
 function block(thumb, label, asset, frame) {
@@ -1378,6 +1526,19 @@ function block(thumb, label, asset, frame) {
     return item;
 }
 
+function pictureBlock(asset) {
+    const item = block(h('img', { src: pictureUrl(asset.url), alt: '' }), asset.name, asset.url);
+    item.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        contextMenu(event.clientX, event.clientY, [
+            { label: 'Add to the scene', shortcut: 'Dbl-click', run: () => editor.addImage(asset.url, editor.area.width / 2, editor.area.height / 2) },
+            { label: 'Edit picture…', disabled: !/\.png$/i.test(asset.url), run: () => editPicture(asset.url) },
+        ]);
+    });
+
+    return item;
+}
+
 function atlasBlocks(atlas) {
     const missing = atlas.missing.length > 0;
     const head = h('div', { class: 'block-group', title: missing ? 'Missing ' + atlas.missing.join(', ') : atlas.url },
@@ -1386,19 +1547,72 @@ function atlasBlocks(atlas) {
     return [head, ...atlas.frames.map((frame) => block(frameCanvas(frame, 64), frame.name, atlas.url, frame.name))];
 }
 
+const listening = { audio: null, url: null };
+
+function stopListening() {
+    listening.audio?.pause();
+    listening.audio = null;
+    listening.url = null;
+}
+
+function listenTo(sound) {
+    const isSame = listening.url === sound.url;
+    stopListening();
+    if (!isSame) {
+        listening.url = sound.url;
+        listening.audio = new Audio(projectFileUrl(sound.url));
+        listening.audio.addEventListener('ended', () => {
+            stopListening();
+            renderBlocks();
+        });
+        listening.audio.play().catch(() => {
+            stopListening();
+            renderBlocks();
+            editor.setStatus('This browser can\'t play ' + sound.name, 'error');
+        });
+    }
+    renderBlocks();
+}
+
+function soundRows() {
+    if (!editor.sounds.length) {
+        return [];
+    }
+    const head = h('div', { class: 'block-group' }, h('span', {}, 'Sounds'), h('span', {}, plural(editor.sounds.length, 'file')));
+
+    return [head, ...editor.sounds.map((sound) => {
+        const isOn = listening.url === sound.url;
+
+        return h('button', { class: 'sound-row' + (isOn ? ' active' : ''), title: isOn ? 'Stop' : 'Listen to ' + sound.name, onclick: () => listenTo(sound) },
+            icon(isOn ? 'stop' : 'play'), h('span', {}, sound.name));
+    })];
+}
+
 function renderBlocks() {
     const list = $('#asset-list');
-    const base = projectFileUrl();
-    const images = editor.assets.map((asset) => block(h('img', { src: base + asset.url, alt: '' }), asset.name, asset.url));
+    const images = editor.assets.map(pictureBlock);
     const atlases = editor.atlases.flatMap(atlasBlocks);
-    const empty = h('div', { class: 'empty' }, 'Drop images, or an atlas .json with its .png, here.');
-    list.replaceChildren(...(images.length || atlases.length ? [...images, ...atlases] : [empty]));
+    const empty = h('div', { class: 'empty' }, icon('image'), h('b', {}, 'No images yet'), h('span', {}, 'Draw one here, or drop in images, sounds or an atlas .json with its .png.'),
+        h('div', { class: 'row-buttons' },
+            h('button', { class: 'mini-button', onclick: drawPicture }, 'Draw'),
+            h('button', { class: 'mini-button', onclick: () => makeSound() }, 'Make a sound'),
+            h('button', { class: 'mini-button', onclick: () => $('#file-input').click() }, 'Add files')));
+    const blocks = [...images, ...atlases, ...soundRows()];
+    list.replaceChildren(...(blocks.length ? blocks : [empty]));
     renderFiles();
 }
 
 function bindBlocks() {
     const input = $('#file-input');
-    $('#upload').addEventListener('click', () => input.click());
+    $('#upload').addEventListener('click', () => {
+        const bounds = $('#upload').getBoundingClientRect();
+        contextMenu(bounds.left, bounds.bottom + 6, [
+            { label: 'Draw a picture…', run: drawPicture },
+            { label: 'Make a sound…', run: () => makeSound() },
+            '-',
+            { label: 'Add files…', run: () => input.click() },
+        ]);
+    });
     input.addEventListener('change', () => {
         if (input.files.length) {
             editor.uploadFiles([...input.files]);
@@ -1425,7 +1639,7 @@ function bindBlocks() {
 
 function updateSaveState() {
     const dirty = editor.anyDirty();
-    $('#save-state').textContent = dirty ? 'unsaved' : 'saved';
+    $('#save-state').textContent = dirty ? 'Unsaved changes' : 'All changes saved';
     $('#save-state').classList.toggle('dirty', dirty);
     const state = editor.activeState();
     $('#undo').disabled = !state || !state.undo.length;
@@ -1452,6 +1666,15 @@ function toggleView(id) {
     $(id).click();
 }
 
+function showHistory() {
+    const bounds = $('#history').getBoundingClientRect();
+    contextMenu(bounds.left, bounds.bottom + 6, editor.historyItems(), 'history-menu');
+}
+
+function toggleAnimations() {
+    setPref('playAnimations', !prefs().playAnimations);
+}
+
 function addAtCentre(type) {
     editor.createObject(type, Math.round(editor.area.width / 2), Math.round(editor.area.height / 2));
 }
@@ -1466,6 +1689,7 @@ function menuCommands() {
             { label: 'Save', shortcut: 'Ctrl+S', run: () => editor.saveAll() },
             '-',
             { label: 'Play scene', shortcut: 'Ctrl+Enter', run: () => editor.play() },
+            { label: 'Play in a new tab', shortcut: 'Ctrl+Shift+Enter', run: () => editor.playInTab() },
             { label: 'Export game', shortcut: 'Ctrl+E', run: () => editor.exportGame() },
             { label: 'Show export folder', run: () => api.send('POST', projectUrl() + '/reveal', { export: true }).then((result) => editor.setStatus('Opened ' + result.folder)) },
             { label: 'Show project folder', run: () => api.send('POST', projectUrl() + '/reveal', {}).then((result) => editor.setStatus('Opened ' + result.folder)) },
@@ -1504,6 +1728,9 @@ function menuCommands() {
             '-',
             { label: 'Grid', shortcut: 'G', checked: editor.showGrid, run: () => toggleView('#grid-toggle') },
             { label: 'Snap to grid', checked: editor.snap, run: () => toggleView('#snap') },
+            { label: 'Line up while dragging', checked: Boolean(prefs().smartGuides), run: () => setPref('smartGuides', !prefs().smartGuides) },
+            { label: 'Play animations', shortcut: 'A', checked: Boolean(prefs().playAnimations), run: toggleAnimations },
+            { label: 'Side panels', shortcut: '\\', checked: !panelsHidden(), run: togglePanels },
             { label: 'Dim outside the scene', checked: Boolean(prefs().dimOutside), run: () => setPref('dimOutside', !prefs().dimOutside) },
             '-',
             ...Object.entries(THEMES).map(([key, theme]) => ({ label: theme.label + ' theme', checked: prefs().theme === key, run: () => setPref('theme', key) })),
@@ -1514,6 +1741,9 @@ function menuCommands() {
             { label: 'Add text', shortcut: 'T', run: () => addAtCentre('text') },
             { label: 'Add click zone', shortcut: 'Z', run: () => addAtCentre('zone') },
             { label: 'Add spawn point', shortcut: 'P', run: () => addAtCentre('point') },
+            '-',
+            { label: 'Draw a picture…', run: drawPicture },
+            { label: 'Make a sound…', run: () => makeSound() },
             { label: 'Add images or atlas…', run: () => $('#file-input').click() },
             '-',
             { label: 'Rename scene…', run: () => editor.renameScene(editor.active) },
@@ -1614,7 +1844,7 @@ function paletteItem(entry, words, active, events) {
     return h('button', { class: 'palette-item' + (active ? ' active' : ''), disabled: entry.disabled, ...events },
         h('span', { class: 'group' }, entry.group),
         h('span', { class: 'label' }, ...markWords(entry.label, words), entry.detail ? h('span', { class: 'shortcut' }, '  ' + entry.detail) : null),
-        entry.shortcut ? h('span', { class: 'shortcut' }, entry.shortcut) : null);
+        entry.shortcut ? h('span', { class: 'shortcut' }, keyText(entry.shortcut)) : null);
 }
 
 function openPalette() {
@@ -1784,6 +2014,7 @@ function applyEditorPrefs() {
     viewport.classList.toggle('bg-checker', settings.viewportBackground === 'checker');
     viewport.classList.toggle('bg-dots', settings.viewportBackground === 'dots');
     $('#status-pointer').hidden = !settings.showStatusPointer;
+    $('#animate').classList.toggle('active', Boolean(settings.playAnimations));
     clearInterval(autosaveTimer);
     if (settings.autosave > 0) {
         autosaveTimer = setInterval(autosave, settings.autosave * 1000);
@@ -1812,17 +2043,23 @@ function bindToolbar() {
         '#add-scene': () => editor.addScene(),
         '#undo': () => editor.undo(),
         '#redo': () => editor.redo(),
+        '#history': showHistory,
+        '#animate': toggleAnimations,
         '#zoom-in': () => editor.viewport.zoomBy(1.25),
         '#zoom-out': () => editor.viewport.zoomBy(1 / 1.25),
         '#zoom-label': () => editor.viewport.fit(),
         '#save': () => editor.saveAll(),
         '#export': () => editor.exportGame(),
-        '#play': () => editor.play(),
+        '#play': () => (isPlaying() ? stopGame() : editor.play()),
         '#view-code': () => editor.viewCode(),
     };
     for (const [selector, run] of Object.entries(clicks)) {
         $(selector).addEventListener('click', run);
     }
+    for (const element of document.querySelectorAll('.editor [title]')) {
+        element.title = keyText(element.title);
+    }
+    $('#palette-button kbd').textContent = keyText('Ctrl+K');
     bindToggle('#grid-toggle', 'showGrid');
     bindToggle('#snap', 'snap');
     $('#outline-filter').addEventListener('input', () => renderOutline(true));
@@ -1839,13 +2076,13 @@ function escape() {
 }
 
 const SCENE_FREE_KEYS = new Set(['s', 'enter', 'k', 'p', 'e', ',']);
-const TOOL_KEYS = { v: 'select', w: 'translate', h: 'pan', r: 'rectangle', e: 'ellipse', t: 'text', z: 'zone', p: 'point' };
+const TOOL_KEYS = { v: 'select', w: 'translate', h: 'pan', r: 'rectangle', e: 'ellipse', t: 'text', z: 'zone', p: 'point', b: 'stamp' };
 
 function commandKey(event, key) {
     const actions = {
         s: () => editor.saveAll(), z: () => (event.shiftKey ? editor.redo() : editor.undo()), y: () => editor.redo(),
         d: () => editor.duplicateSelection(), c: () => editor.copySelection(), x: () => editor.cutSelection(),
-        v: () => editor.paste(), a: () => editor.selectAll(), enter: () => editor.play(),
+        v: () => editor.paste(), a: () => editor.selectAll(), enter: () => (event.shiftKey ? editor.playInTab() : editor.play()),
         k: () => openPalette(), p: () => openPalette(), e: () => editor.exportGame(), ',': () => showPreferences(),
     };
     // with a code or image tab in front, the scene is hidden: don't edit it behind the user's back
@@ -1866,6 +2103,8 @@ function plainKey(event) {
     const step = event.shiftKey ? prefs().nudge || 10 : 1;
     const actions = {
         g: () => toggleView('#grid-toggle'),
+        a: toggleAnimations,
+        '\\': togglePanels,
         f: () => (event.shiftKey ? editor.viewport.frameSelection() : editor.viewport.fit()),
         '+': () => editor.viewport.zoomBy(1.25), '=': () => editor.viewport.zoomBy(1.25),
         '-': () => editor.viewport.zoomBy(1 / 1.25), '_': () => editor.viewport.zoomBy(1 / 1.25),

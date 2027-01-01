@@ -1,5 +1,5 @@
-import { $, h, icon, contextMenu } from './ui.js';
-import { editor, TYPE_LETTERS, rulesFor, projectFileUrl } from './state.js';
+import { $, h, icon, plural, contextMenu } from './ui.js';
+import { editor, rulesFor, pictureUrl, replaced } from './state.js';
 import { selectionIncludes, isHidden } from './viewport.js';
 import { frameCanvas } from './frames.js';
 import { imageKind } from './shared.js';
@@ -9,12 +9,16 @@ let dragging = null;
 let pressed = false;
 let waiting = false;
 
+// this many copies in a row become one line
+const GROUP_SIZE = 4;
+const openGroups = new Set();
+
 function ruleCount(kind, ref) {
     return rulesFor(kind, ref).length;
 }
 
 function ruleBadge(count) {
-    return count ? h('span', { class: 'badge', title: count + ' interaction(s)' }, String(count)) : null;
+    return count ? h('span', { class: 'badge', title: plural(count, 'interaction') }, String(count)) : null;
 }
 
 function flag(name, on, title, run, extraClass = '') {
@@ -28,7 +32,7 @@ function flag(name, on, title, run, extraClass = '') {
     return button;
 }
 
-const TYPE_NAMES = { image: 'image', text: 'text', rectangle: 'rect', ellipse: 'ellipse', zone: 'zone', point: 'point' };
+const TYPE_NAMES = { image: 'Image', text: 'Text', rectangle: 'Rectangle', ellipse: 'Ellipse', zone: 'Zone', point: 'Point' };
 
 function imagePic(object) {
     const atlas = editor.atlasByUrl(object.asset);
@@ -37,7 +41,7 @@ function imagePic(object) {
         return frameCanvas(frame, 64);
     }
 
-    return object.asset ? h('img', { src: projectFileUrl(object.asset), alt: '', draggable: 'false' }) : null;
+    return object.asset ? h('img', { src: pictureUrl(object.asset), alt: '', draggable: 'false' }) : null;
 }
 
 const PICS = {
@@ -51,12 +55,12 @@ function objectPic(object) {
     const make = PICS[object.type];
     const pic = make ? make(object) : null;
 
-    return h('span', { class: 'row-pic ' + object.type }, pic || h('span', { class: 'glyph ' + object.type }, TYPE_LETTERS[object.type]));
+    return h('span', { class: 'row-pic ' + object.type }, pic || h('span', { class: 'glyph ' + object.type }, icon(object.type)));
 }
 
 // what changes the thumbnail, so the outline knows to redraw it
 function picKey(object) {
-    return [object.asset, object.frame, object.fill, object.color, isHidden(object)].join(',');
+    return [object.asset, replaced.get(object.asset), object.frame, object.fill, object.color, isHidden(object)].join(',');
 }
 
 function guides(depth) {
@@ -115,15 +119,11 @@ function startRename(object) {
     $('#outline').addEventListener('pointerdown', press);
 }
 
-function bindReorder(row, object) {
+// a group is one row for several objects, from the top one to the bottom one
+function bindDrop(row, top, bottom = top) {
     const clear = () => row.classList.remove('drop-before', 'drop-after');
-    row.addEventListener('dragstart', (event) => {
-        dragging = object.id;
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', object.name);
-    });
     row.addEventListener('dragover', (event) => {
-        if (!dragging || dragging === object.id) {
+        if (!dragging || dragging === top.id) {
             return;
         }
         event.preventDefault();
@@ -137,20 +137,80 @@ function bindReorder(row, object) {
         event.preventDefault();
         const above = row.classList.contains('drop-before');
         clear();
-        if (!dragging || dragging === object.id) {
+        if (!dragging || dragging === top.id) {
             return;
         }
         const list = editor.doc.objects;
-        const next = list[list.findIndex((item) => item.id === object.id) + 1];
-        const beforeId = above ? (next ? next.id : null) : object.id;
+        const next = list[list.findIndex((item) => item.id === top.id) + 1];
+        const beforeId = above ? (next ? next.id : null) : bottom.id;
         if (beforeId !== dragging) {
             editor.moveObject(dragging, beforeId);
         }
         dragging = null;
     });
+}
+
+function bindReorder(row, object) {
+    row.addEventListener('dragstart', (event) => {
+        dragging = object.id;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', object.name);
+    });
     row.addEventListener('dragend', () => {
         dragging = null;
     });
+    bindDrop(row, object);
+}
+
+function stem(object) {
+    return object.name.replace(/\d+$/, '');
+}
+
+// objects that look the same, are named the same and lie right on top of each other in the list
+function groupsOf(objects) {
+    const alike = (object) => [object.type, object.asset, object.frame, object.fill, stem(object)].join('|');
+    const groups = [];
+    for (const object of objects) {
+        const last = groups[groups.length - 1];
+        if (last && last.key === alike(object)) {
+            last.objects.push(object);
+        } else {
+            groups.push({ key: alike(object), name: stem(object), objects: [object] });
+        }
+    }
+
+    return groups;
+}
+
+function groupRow({ key, name, objects }, isOpen) {
+    const ids = objects.map((object) => object.id);
+    const isSelected = ids.every((id) => selectionIncludes(editor.selection, { kind: 'object', id }));
+    const pick = (event) => editor.selectObjects(ids, event.shiftKey || event.ctrlKey || event.metaKey);
+    const toggle = (event) => {
+        event.stopPropagation();
+        openGroups[isOpen ? 'delete' : 'add'](key);
+        renderOutline(true);
+    };
+    const row = h('div', { class: 'row group-row' + (isSelected ? ' selected' : ''), title: 'Selects all ' + ids.length, onclick: pick, ondblclick: toggle },
+        h('button', { class: 'group-toggle' + (isOpen ? ' open' : ''), 'aria-expanded': String(isOpen), 'aria-label': (isOpen ? 'Close ' : 'Open ') + name, onclick: toggle },
+            h('span', { html: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" class="line"/></svg>' })),
+        objectPic(objects[0]), h('span', { class: 'name' }, name), h('span', { class: 'group-count' }, '×' + ids.length),
+        h('span', { class: 'kind' }, imageKind(objects[0]) || TYPE_NAMES[objects[0].type]));
+    row.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        editor.selectObjects(ids);
+        contextMenu(event.clientX, event.clientY, [{ label: isOpen ? 'Close' : 'Show each one', run: () => toggle(event) }, '-', ...editor.objectMenuItems()]);
+    });
+    bindDrop(row, objects[0], objects[objects.length - 1]);
+
+    return row;
+}
+
+// a closed group still shows the ones that are selected, as long as it isn't all of them
+function shownInGroup(group) {
+    const selected = group.objects.filter((object) => selectionIncludes(editor.selection, { kind: 'object', id: object.id }));
+
+    return selected.length < group.objects.length ? selected : [];
 }
 
 function objectRow(object) {
@@ -167,8 +227,8 @@ function objectRow(object) {
     guides(1), h('span', { class: 'twisty' }),
     objectPic(object),
     h('span', { class: 'name' }, object.name),
-    h('span', { class: 'kind' }, imageKind(object)?.toLowerCase() || TYPE_NAMES[object.type]),
     ruleBadge(ruleCount('object', object.id)),
+    h('span', { class: 'kind' }, imageKind(object) || TYPE_NAMES[object.type]),
     h('span', { class: 'flags' },
         flag(object.locked ? 'lock' : 'unlock', object.locked, object.locked ? 'Unlock' : 'Lock (can\'t be clicked in the scene)', () => editor.toggleObjectFlag(object.id, 'locked')),
         flag(hidden ? 'eyeOff' : 'eye', hidden, hidden ? 'Show' : 'Hide', () => editor.toggleObjectFlag(object.id, 'visible'), 'off-eye')));
@@ -210,11 +270,20 @@ export function renderOutline(force) {
     const filter = $('#outline-filter').value.trim().toLowerCase();
     const doc = editor.doc;
     const rows = [{ key: '#scene', build: () => h('div', { class: 'row scene-row' + (editor.selection ? '' : ' selected'), onclick: () => editor.select(null) },
-        h('span', { class: 'twisty' }), h('span', { class: 'row-pic scene' }, h('span', { class: 'glyph scene' }, 'S')), h('span', { class: 'name' }, editor.active)) }];
+        h('span', { class: 'twisty' }), h('span', { class: 'row-pic scene' }, h('span', { class: 'glyph scene' }, icon('scene'))), h('span', { class: 'name' }, editor.active)) }];
 
     const objects = doc.objects.slice().reverse().filter((object) => !filter || object.name.toLowerCase().includes(filter));
-    for (const object of objects) {
+    const addRow = (object) => {
         rows.push({ key: 'o:' + object.id + ':' + object.name + object.locked + object.visible + ruleCount('object', object.id) + picKey(object), build: () => objectRow(object) });
+    };
+    for (const group of groupsOf(objects)) {
+        if (filter || group.objects.length < GROUP_SIZE) {
+            group.objects.forEach(addRow);
+            continue;
+        }
+        const isOpen = openGroups.has(group.key);
+        rows.push({ key: 'g:' + group.key + group.objects.length + isOpen, build: () => groupRow(group, isOpen) });
+        (isOpen ? group.objects : shownInGroup(group)).forEach(addRow);
     }
 
     const next = rows.map((row) => row.key).join('|') + '#' + JSON.stringify(editor.selection) + '#' + editor.active;
@@ -228,6 +297,9 @@ export function renderOutline(force) {
     signature = next;
     const fragment = document.createDocumentFragment();
     fragment.append(...rows.map((row) => row.build()));
+    if (!objects.length) {
+        fragment.append(h('p', { class: 'outline-empty' }, filter ? 'Nothing has that name.' : 'Nothing here yet. Draw with the tools under the scene, or drop an image onto it.'));
+    }
     const scroll = container.scrollTop;
     container.replaceChildren(fragment);
     container.scrollTop = scroll;

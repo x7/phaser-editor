@@ -1,4 +1,4 @@
-const { className, codeName, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, SLICE_KEYS, hasOwnSize, textShadow, textPadding, BLEND_NAMES, blendMode, cornerAlpha, BODY_MOTION, PADDING_KEYS, fullHex, isTinted, sceneKey, SCENE_ACTIONS } = require('./public/js/shared.js');
+const { className, codeName, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, SLICE_KEYS, hasOwnSize, textShadow, textPadding, BLEND_NAMES, blendMode, cornerAlpha, BODY_MOTION, PADDING_KEYS, fullHex, isTinted, sceneKey, SCENE_ACTIONS, ANIMATION_RATE, atlasAnimations, animationOf, motionOf, controlsOf, followedObject, isPlayer, isTouch, isTimer, isNumberAction, numberInText, COMPARES } = require('./public/js/shared.js');
 
 const USER_BLOCKS = {
     head: [null, '/* START OF COMPILED CODE */'],
@@ -94,12 +94,16 @@ const TEXT_SPACING = [
 const PHASER_TYPES = {
     image: 'Phaser.GameObjects.Image', text: 'Phaser.GameObjects.Text', zone: 'Phaser.GameObjects.Zone',
     rectangle: 'Phaser.GameObjects.Rectangle', ellipse: 'Phaser.GameObjects.Ellipse', point: '{ x: number, y: number }',
-    tile: 'Phaser.GameObjects.TileSprite', slice: 'Phaser.GameObjects.NineSlice',
+    tile: 'Phaser.GameObjects.TileSprite', slice: 'Phaser.GameObjects.NineSlice', sprite: 'Phaser.GameObjects.Sprite',
 };
 
 function phaserType(object) {
     if(object.slice) {
         return PHASER_TYPES.slice;
+    }
+
+    if(object.animation) {
+        return PHASER_TYPES.sprite;
     }
 
     return PHASER_TYPES[object.tile ? 'tile' : object.type];
@@ -121,15 +125,38 @@ function preloadLines(doc, atlases) {
     const images = doc.objects.filter((object) => object.type === 'image');
     const single = new Set(images.filter((object) => !object.frame).map((object) => object.asset));
     const packed = new Set(images.filter((object) => object.frame).map((object) => object.asset));
+    const sounds = new Set((doc.interactions || []).filter((rule) => rule.action === 'sound' && rule.value).map((rule) => rule.value));
+    if(doc.settings && doc.settings.music) {
+        sounds.add(doc.settings.music);
+    }
+
+    doc.objects.filter((object) => object.controlSound && object.controls).forEach((object) => sounds.add(object.controlSound));
+
     const ret = [
         ...[...single].map((asset) => `this.load.image(${js(asset)}, ${js(asset)});`),
         ...[...packed].flatMap((url) => atlasLoad(url, atlases[url])),
+        ...[...sounds].map((url) => `this.load.audio(${js(url)}, ${js(url)});`),
     ];
 
     return ret.length ? ret : ['// nothing to load'];
 }
 
-function cameraLines(scene) {
+// starts at the top left of the scene, so what's fixed on screen can be laid out there
+function followLines(scene, zoom) {
+    return [
+        `// ${scene.width}×${scene.height} scene, the camera moves through it`,
+        'const camera = this.cameras.main;',
+        `camera.setBackgroundColor(${js(scene.background || DEFAULT_BACKGROUND)});`,
+        `camera.setZoom(Math.max(camera.width / ${scene.width}, camera.height / ${scene.height})${zoom === 1 ? '' : ' * ' + num(zoom)});`,
+        'camera.centerOn(camera.width / camera.zoom / 2, camera.height / camera.zoom / 2);',
+    ];
+}
+
+function cameraLines(scene, doc) {
+    if(followedObject(doc)) {
+        return followLines(scene, doc.settings.followZoom || 1);
+    }
+
     return [
         `// ${scene.width}×${scene.height} scene, scaled to fit the game`,
         'const camera = this.cameras.main;',
@@ -204,7 +231,7 @@ function imageLines(object, v, pos, frame) {
         return tileLines(object, v, pos, frame);
     }
 
-    return [`const ${v} = this.add.image(${pos}, ${js(object.asset)}${frame});`];
+    return [`const ${v} = this.add.${object.animation ? 'sprite' : 'image'}(${pos}, ${js(object.asset)}${frame});`];
 }
 
 function spacingLines(object, v) {
@@ -244,6 +271,335 @@ function createLines(object, v) {
     }
 
     return [...ret, ...tintLines(object, v)];
+}
+
+// every animation of an atlas that's in use, so the game's own code can switch between them
+function animationLines(doc, atlases) {
+    const urls = new Set(doc.objects.filter((object) => object.animation).map((object) => object.asset));
+    if(!urls.size) {
+        return [];
+    }
+
+    const ret = ['', '// animations'];
+    for(const url of urls) {
+        for(const { key, frames } of atlasAnimations(atlases[url])) {
+            ret.push(`if(!this.anims.exists(${js(key)})) {`,
+                `\tconst frames = [${frames.map(js).join(', ')}].map((frame) => ({ key: ${js(url)}, frame }));`,
+                `\tthis.anims.create({ key: ${js(key)}, frames, frameRate: ${ANIMATION_RATE}, repeat: -1 });`,
+                '}');
+        }
+    }
+
+    return ret;
+}
+
+function playLines(object, v) {
+    if(!object.animation) {
+        return [];
+    }
+
+    return [`${v}.play({ key: ${js(object.animation.key)}, frameRate: ${num(object.animRate || ANIMATION_RATE)}, repeat: ${object.animOnce ? 0 : -1} });`];
+}
+
+function canFlip(object) {
+    return object.type === 'image' && !object.slice;
+}
+
+// the sizes are in screen pixels, whatever the camera's zoom is
+function padLines(pad, hasDown) {
+    const buttons = hasDown
+        ? ['addButton("left", -90, size * 1.4, camera.height - size * 3.2);', 'addButton("right", 90, size * 5, camera.height - size * 3.2);',
+            'addButton("up", 0, size * 3.2, camera.height - size * 5);', 'addButton("down", 180, size * 3.2, camera.height - size * 1.4);']
+        : ['addButton("left", -90, size * 1.5, camera.height - size * 1.5);', 'addButton("right", 90, size * 4, camera.height - size * 1.5);',
+            'addButton("up", 0, camera.width - size * 1.5, camera.height - size * 1.5);'];
+
+    return [
+        '', '// buttons for touch screens',
+        `const ${pad} = { left: false, right: false, up: false, down: false };`,
+        'if(this.sys.game.device.input.touch) {',
+        '\tthis.input.addPointer(2);',
+        '\tconst size = Math.min(camera.width, camera.height) * 0.09;',
+        '\tconst addButton = (key, angle, left, top) => {',
+        '\t\tconst x = (left - camera.width / 2) / camera.zoom + camera.width / 2;',
+        '\t\tconst y = (top - camera.height / 2) / camera.zoom + camera.height / 2;',
+        '\t\tconst circle = this.add.circle(x, y, size / camera.zoom, 0xffffff, 0.2).setScrollFactor(0).setDepth(1000000).setInteractive();',
+        '\t\tthis.add.triangle(x, y, 0, 2, 2, 2, 1, 0, 0xffffff, 0.8).setScrollFactor(0).setDepth(1000000).setAngle(angle).setScale(size * 0.35 / camera.zoom);',
+        `\t\tcircle.on("pointerdown", () => { ${pad}[key] = true; });`,
+        `\t\tcircle.on("pointerover", (pointer) => { ${pad}[key] = pointer.isDown; });`,
+        `\t\tcircle.on("pointerup", () => { ${pad}[key] = false; });`,
+        `\t\tcircle.on("pointerout", () => { ${pad}[key] = false; });`,
+        '\t};',
+        ...buttons.map((line) => '\t' + line),
+        '}',
+    ];
+}
+
+function patrolLines(object, v, way, { speed }) {
+    return [
+        `if(${v}.body) {`,
+        `\tconst { left, right, bottom, blocked, touching } = ${v}.body;`,
+        `\tconst isAtEdge = blocked.down && !this.physics.overlapRect(${way} > 0 ? right : left - 2, bottom + 1, 2, 4, false, true).length;`,
+        '\tif(blocked.left || touching.left) {',
+        `\t\t${way} = 1;`,
+        '\t} else if(blocked.right || touching.right) {',
+        `\t\t${way} = -1;`,
+        '\t} else if(isAtEdge) {',
+        `\t\t${way} = -${way};`,
+        '\t}',
+        `\t${v}.body.setVelocityX(${way} * ${num(speed)});`,
+        ...(canFlip(object) ? [`\t${v}.flipX = ${way} ${object.flipX ? '>' : '<'} 0;`] : []),
+        '}',
+    ];
+}
+
+function chaseLines(object, v, player, { speed, range }) {
+    return [
+        `if(${v}.body) {`,
+        `\tconst distance = ${player}.active ? Phaser.Math.Distance.BetweenPoints(${v}, ${player}) : Infinity;`,
+        `\tif(distance > 4 && distance < ${num(range)}) {`,
+        `\t\tthis.physics.moveToObject(${v}, ${player}, ${num(speed)});`,
+        ...(canFlip(object) ? [`\t\t${v}.flipX = ${player}.x ${object.flipX ? '>' : '<'} ${v}.x;`] : []),
+        '\t} else {',
+        `\t\t${v}.body.setVelocity(0, 0);`,
+        '\t}',
+        '}',
+    ];
+}
+
+function enemyLines(doc, vars, used, physics) {
+    const player = doc.objects.find((object) => isPlayer(object) && controlsOf(object, physics));
+    const setup = [];
+    const update = [];
+    for(const object of doc.objects.filter((item) => !isPlayer(item))) {
+        const controls = controlsOf(object, physics);
+        const v = vars.get(object.id);
+        if(!controls || (controls.kind === 'chase' && !player)) {
+            continue;
+        }
+
+        // the player can't shove it away
+        setup.push(`${v}.body.pushable = false;`);
+        if(controls.kind === 'chase') {
+            setup.push(`${v}.body.setAllowGravity(false);`);
+            update.push(...chaseLines(object, v, vars.get(player.id), controls));
+            continue;
+        }
+
+        const way = identifier(v + 'Way', used);
+        setup.push(`let ${way} = 1;`);
+        update.push(...patrolLines(object, v, way, controls));
+    }
+
+    return { setup: setup.length ? ['', '// enemies', ...setup] : [], update };
+}
+
+function steerLines(object, v, { kind, speed, jump }) {
+    const isPlatformer = kind === 'platformer';
+    const ret = isPlatformer
+        ? [
+            `${v}.body.setVelocityX(x * ${num(speed)});`,
+            `if(isJumping && (${v}.body.blocked.down || ${v}.body.touching.down)) {`,
+            `\t${v}.body.setVelocityY(${num(-jump)});`,
+            ...(object.controlSound ? ['\t' + playSound(object.controlSound)] : []),
+            '}',
+        ]
+        : [
+            `const direction = new Phaser.Math.Vector2(x, y).normalize().scale(${num(speed)});`,
+            `${v}.body.setVelocity(direction.x, direction.y);`,
+        ];
+    if(canFlip(object)) {
+        ret.push('if(x) {', `\t${v}.flipX = x ${object.flipX ? '>' : '<'} 0;`, '}');
+    }
+
+    if(object.animation && object.controlAnim) {
+        ret.push(`${v}.anims[${isPlatformer ? 'x' : 'x || y'} ? "resume" : "pause"]();`);
+    }
+
+    return [`if(${v}.body) {`, ...ret.map((line) => '\t' + line), '}'];
+}
+
+// arrow keys or WASD
+function controlLines(doc, vars, used, physics) {
+    const players = doc.objects.map((object) => ({ object, controls: controlsOf(object, physics) })).filter((item) => item.controls && isPlayer(item.object));
+    if(!players.length) {
+        return { setup: [], update: [] };
+    }
+
+    const keys = identifier('keys', used);
+    const hasPad = players.some((item) => item.object.controlTouch !== false);
+    const pad = hasPad ? identifier('pad', used) : null;
+    const isDown = (button, ...names) => [...names.map((name) => `${keys}.${name}.isDown`), ...(hasPad ? [`${pad}.${button}`] : [])].join(' || ');
+    const setup = [
+        '', '// controls: arrow keys or WASD',
+        `const ${keys} = this.input.keyboard.addKeys("LEFT,RIGHT,UP,DOWN,A,D,W,S,SPACE");`,
+        ...players.filter((item) => item.controls.kind === 'topdown').map(({ object }) => `${vars.get(object.id)}.body.setAllowGravity(false);`),
+        ...(hasPad ? padLines(pad, players.some((item) => item.controls.kind === 'topdown')) : []),
+    ];
+    const update = [
+        `const x = Number(${isDown('right', 'RIGHT', 'D')}) - Number(${isDown('left', 'LEFT', 'A')});`,
+        ...(players.some((item) => item.controls.kind === 'topdown') ? [`const y = Number(${isDown('down', 'DOWN', 'S')}) - Number(${isDown('up', 'UP', 'W')});`] : []),
+        ...(players.some((item) => item.controls.kind === 'platformer') ? [`const isJumping = ${isDown('up', 'UP', 'W', 'SPACE')};`] : []),
+        ...players.flatMap(({ object, controls }) => steerLines(object, vars.get(object.id), controls)),
+    ];
+
+    return { setup, update };
+}
+
+// landing on something counts as that alone, so jumping on an enemy doesn't hurt
+const STOMP_LINES = [
+    'const isOnTop = (touch) => touch.b.getBounds().bottom <= touch.a.getBounds().centerY;',
+    'const stomped = started.filter((touch) => touch.isStomp && isOnTop(touch));',
+    'const touched = started.filter((touch) => !touch.isStomp && !stomped.some((other) => other.a === touch.a && other.b === touch.b));',
+    'for(const { b } of stomped.filter((touch) => touch.b.body && touch.b.body.setVelocityY)) {',
+    '\tb.body.setVelocityY(-320);',
+    '}',
+    '[...stomped, ...touched].forEach((touch) => touch.run());',
+];
+
+// each pair counts once, when they start to touch. What already touches as the scene opens doesn't count
+function touchLines(doc, project, vars, used) {
+    const sceneNames = new Map(project.scenes.map((item) => [item.name, sceneKey(item)]));
+    const canTouch = (id) => vars.has(id) && doc.objects.some((object) => object.id === id && object.type !== 'point');
+    const entries = (doc.interactions || []).filter((rule) => isTouch(rule.event) && canTouch(rule.source.ref) && canTouch(rule.by)).map((rule) => {
+        const source = vars.get(rule.source.ref);
+        const action = compileRule(rule, doc, vars, sceneNames);
+
+        return action && `\t{ a: ${source}, b: ${vars.get(rule.by)},${rule.event === 'stomp' ? ' isStomp: true,' : ''} run: () => ${action} },`;
+    }).filter(Boolean);
+    if(!entries.length) {
+        return { setup: [], update: [] };
+    }
+
+    const touches = identifier('touches', used);
+    const setup = ['', '// what happens when objects touch', `const ${touches} = [`, ...entries, '];'];
+    const update = [
+        `const started = ${touches}.filter((touch) => {`,
+        '\tconst before = touch.isTouching;',
+        '\tconst isThere = touch.a.active && touch.b.active && touch.a.visible && touch.b.visible;',
+        '\ttouch.isTouching = isThere && Phaser.Geom.Intersects.RectangleToRectangle(Phaser.Geom.Rectangle.Inflate(touch.a.getBounds(), 1, 1), touch.b.getBounds());',
+        '\treturn touch.isTouching && before === false;',
+        '});',
+        ...(entries.some((line) => line.includes(' isStomp: true,')) ? STOMP_LINES : ['started.forEach((touch) => touch.run());']),
+    ];
+
+    return { setup, update };
+}
+
+// a goal counts when the number gets there, and again only after it has been away
+function goalLines(doc, project, vars, used) {
+    const sceneNames = new Map(project.scenes.map((item) => [item.name, sceneKey(item)]));
+    const entries = (doc.interactions || []).filter((rule) => rule.event === 'reach').map((rule) => {
+        const object = doc.objects.find((item) => item.id === rule.source.ref && item.type === 'text');
+        const action = object && compileRule(rule, doc, vars, sceneNames);
+        if(!action) {
+            return null;
+        }
+
+        const goal = Number(rule.number) || 0;
+        const start = numberInText(object.text) || 0;
+
+        return `\t{ text: ${vars.get(object.id)}, isThere: (number) => number ${goal < start ? '<=' : '>='} ${num(goal)}, wasThere: ${goal === start}, run: () => ${action} },`;
+    }).filter(Boolean);
+    if(!entries.length) {
+        return { setup: [], update: [] };
+    }
+
+    const goals = identifier('goals', used);
+
+    return {
+        setup: ['', '// what happens when a number gets somewhere', `const ${goals} = [`, ...entries, '];'],
+        update: [
+            `const reached = ${goals}.filter((goal) => {`,
+            '\tconst before = goal.wasThere;',
+            `\tgoal.wasThere = goal.text.active && goal.isThere(${NUMBER_IN}(goal.text));`,
+            '\treturn goal.wasThere && !before;',
+            '});',
+            'reached.forEach((goal) => goal.run());',
+        ],
+    };
+}
+
+function everyFrameLines(doc, project, vars, used, physics) {
+    const parts = [controlLines(doc, vars, used, physics), enemyLines(doc, vars, used, physics), touchLines(doc, project, vars, used), goalLines(doc, project, vars, used)];
+    const setup = parts.flatMap((part) => part.setup);
+    if(!setup.length) {
+        return [];
+    }
+
+    const update = identifier('everyFrame', used);
+
+    return [
+        ...setup, '',
+        `const ${update} = () => {`, ...parts.flatMap((part) => part.update).map((line) => '\t' + line), '};',
+        `this.events.on("update", ${update});`,
+        `this.events.once("shutdown", () => this.events.off("update", ${update}));`,
+    ];
+}
+
+function startFollowLines(doc, scene, vars) {
+    const object = followedObject(doc);
+    if(!object) {
+        return [];
+    }
+
+    return [
+        '', `// the camera follows ${object.name}`,
+        `camera.setBounds(0, 0, ${num(scene.width)}, ${num(scene.height)});`,
+        `camera.startFollow(${vars.get(object.id)}, false, 0.15, 0.15);`,
+    ];
+}
+
+function motionProps(object, { kind, amount }) {
+    const angle = object.angle || 0;
+    const by = (value) => js((value < 0 ? '-=' : '+=') + num(Math.abs(value)));
+    const times = (value) => js('*=' + num(value));
+    const props = {
+        float: () => `y: ${by(-amount)}`,
+        slide: () => `x: ${by(amount)}`,
+        pulse: () => `scaleX: ${times(1 + amount / 100)}, scaleY: ${times(1 + amount / 100)}`,
+        sway: () => `angle: { from: ${num(angle - amount)}, to: ${num(angle + amount)} }`,
+        fade: () => `alpha: ${times(1 - amount / 100)}`,
+        spin: () => 'angle: "+=360"',
+        spinBack: () => 'angle: "-=360"',
+    };
+
+    return props[kind]();
+}
+
+function motionLines(object, v, physics) {
+    const motion = motionOf(object, physics);
+    if(!motion) {
+        return [];
+    }
+
+    const isSpin = motion.kind === 'spin' || motion.kind === 'spinBack';
+    const delay = motion.delay ? `, delay: ${num(motion.delay * 1000)}` : '';
+    const ease = isSpin ? 'repeat: -1' : 'ease: "Sine.easeInOut", yoyo: true, repeat: -1';
+
+    return [`this.tweens.add({ targets: ${v}, ${motionProps(object, motion)}, duration: ${num(motion.seconds * 1000)}${delay}, ${ease} });`];
+}
+
+// a file that's missing must not stop the scene, Phaser throws when it's asked to play one
+function musicLines(doc, used) {
+    const { music, musicVolume } = doc.settings || {};
+    if(!music) {
+        return [];
+    }
+
+    const v = identifier('music', used);
+
+    return [
+        '', '// music, for as long as this scene is open',
+        `if(this.cache.audio.exists(${js(music)})) {`,
+        `\tconst ${v} = this.sound.add(${js(music)}, { loop: true, volume: ${num(musicVolume ?? 0.5)} });`,
+        `\t${v}.play();`,
+        `\tthis.events.once("shutdown", () => ${v}.destroy());`,
+        '}',
+    ];
+}
+
+function withAnimations(doc, atlases) {
+    return { ...doc, objects: doc.objects.map((object) => ({ ...object, animation: animationOf(object, atlases[object.asset]) })) };
 }
 
 function tintLines(object, v) {
@@ -423,6 +779,21 @@ function colliderLines(dynamicBodies, staticBodies) {
     return ret;
 }
 
+const KEY_EVENTS = ['SPACE', 'ENTER', 'ESC', 'E', 'F', 'P', 'R', 'X'];
+
+// timers and keys belong to an object too, and stop when it's gone
+function signalLines(rule, source, action) {
+    if(rule.event === 'key') {
+        const key = pick(rule.key, KEY_EVENTS);
+
+        return [`this.input.keyboard.on("keydown-${key}", (event) => { if(${source}.active && !event.repeat) { ${action}; } });`];
+    }
+
+    const delay = num(Math.max(Number(rule.seconds) || 1, 0.05) * 1000);
+
+    return [`this.time.addEvent({ delay: ${delay}, loop: ${rule.event === 'every'}, callback: () => { if(${source}.active) { ${action}; } } });`];
+}
+
 function interactionLines(doc, project, vars) {
     const rules = doc.interactions || [];
     const ret = rules.length ? ['', '// interactions'] : [];
@@ -431,15 +802,19 @@ function interactionLines(doc, project, vars) {
     for (const rule of rules) {
         const source = vars.get(rule.source.ref);
         const object = doc.objects.find((item) => item.id === rule.source.ref);
-        if (!source || !object || object.type === 'point') {
+        if (!source || !object || object.type === 'point' || isTouch(rule.event) || rule.event === 'reach') {
+            continue;
+        }
+        if (isTimer(rule.event) || rule.event === 'key') {
+            const action = compileRule(rule, doc, vars, sceneNames);
+            ret.push(...(action ? signalLines(rule, source, action) : []));
             continue;
         }
         if (!interactive.has(source)) {
             interactive.add(source);
             ret.push(`${source}.setInteractive(${object.type === 'image' && !hasOwnSize(object) ? '{ useHandCursor: true, pixelPerfect: true }' : '{ useHandCursor: true }'});`);
         }
-        const target = rule.target && rule.target.kind !== 'self' ? vars.get(rule.target.ref) : source;
-        const action = target ? compileAction(rule, target, sceneNames) : null;
+        const action = compileRule(rule, doc, vars, sceneNames);
         if (action) {
             ret.push(`${source}.on(${js(rule.event)}, () => ${action});`);
         }
@@ -474,7 +849,8 @@ function userBlocks(doc, previous, settings) {
     return blocks;
 }
 
-function compileScene(project, scene, doc, previous, atlases = {}) {
+function compileScene(project, scene, source, previous, atlases = {}) {
+    const doc = withAnimations(source, atlases);
     const cls = className(scene.name);
     const settings = projectSettings(project);
     const blocks = userBlocks(doc, previous, settings);
@@ -482,7 +858,9 @@ function compileScene(project, scene, doc, previous, atlases = {}) {
     const fields = [];
     const assignFields = [];
     const vars = new Map(doc.objects.map((object) => [object.id, identifier(object.name, used)]));
-    const create = cameraLines(scene);
+    const create = cameraLines(scene, doc);
+
+    create.push(...animationLines(doc, atlases));
 
     const points = [];
     const staticBodies = [];
@@ -498,7 +876,7 @@ function compileScene(project, scene, doc, previous, atlases = {}) {
             points.push(`${js(object.name)}: { x: ${num(object.x)}, y: ${num(object.y)} }`);
             continue;
         }
-        create.push('', `// ${object.name}`, ...createLines(object, v), ...displayLines(object, v), ...dataLines(object, v));
+        create.push('', `// ${object.name}`, ...createLines(object, v), ...displayLines(object, v), ...playLines(object, v), ...motionLines(object, v, settings.physics), ...dataLines(object, v));
         if (physics && object.body && object.body !== 'none') {
             create.push(...bodyLines(object, v));
             (object.body === 'static' ? staticBodies : dynamicBodies).push(v);
@@ -508,8 +886,13 @@ function compileScene(project, scene, doc, previous, atlases = {}) {
             assignFields.push(`this.${v} = ${v};`);
         }
     }
-    create.push(...interactionLines(doc, project, vars));
-    create.push(...colliderLines(dynamicBodies, staticBodies));
+    create.push(...withHelpers([
+        ...keptLines(doc, vars),
+        ...interactionLines(doc, project, vars),
+        ...colliderLines(dynamicBodies, staticBodies),
+        ...everyFrameLines(doc, project, vars, used, settings.physics),
+    ], used));
+    create.push(...startFollowLines(doc, scene, vars));
     if (points.length) {
         create.push('', '// spawn points', `this.points = { ${points.join(', ')} };`);
         fields.push(['points', 'Object<string, { x: number, y: number }>']);
@@ -524,6 +907,7 @@ function compileScene(project, scene, doc, previous, atlases = {}) {
         fields.push([list.name, list.type]);
         assignFields.push(`this.${list.name} = ${list.name};`);
     }
+    create.push(...musicLines(doc, used));
     create.push('', ...assignFields, '', 'this.events.emit("scene-awake");');
 
     const indent = (lines, tabs) => lines.map((line) => (line ? '\t'.repeat(tabs) + line : '')).join('\n');
@@ -575,7 +959,112 @@ function sceneAction(rule, sceneNames) {
     return rule.action === 'launch' ? `${call}.bringToTop(${key})` : call;
 }
 
-function compileAction(rule, target, sceneNames) {
+const LAST_NUMBER = '/-?\\d+(?!.*\\d)/';
+
+// a kept number is there again in the next scene
+function keepLine(object, v) {
+    return object.keepNumber ? ` this.registry.set(${js(object.name)}, ${NUMBER_IN}(${v}));` : '';
+}
+
+// Score: 9 becomes Score: 10, the rest of the text stays
+function changeNumber(rule, object, v) {
+    const amount = Number(rule.value);
+    if(!Number.isFinite(amount) || rule.value === '' || rule.value === undefined) {
+        return null;
+    }
+
+    const change = rule.action === 'set'
+        ? js(num(amount).toString())
+        : `(number) => Number(number) + ${amount < 0 ? `(${num(amount)})` : num(amount)}`;
+
+    return `{ if(${v}.active) { ${v}.setText(${v}.text.replace(${LAST_NUMBER}, ${change}));${keepLine(object, v)} } }`;
+}
+
+function moveAction(rule, target, doc, vars) {
+    const place = doc.objects.find((object) => object.id === rule.to);
+    if(!place || vars.get(place.id) === target) {
+        return null;
+    }
+
+    const spot = place.type === 'point' ? `${num(place.x)}, ${num(place.y)}` : `${vars.get(place.id)}.x, ${vars.get(place.id)}.y`;
+
+    return `{ if(${target}.active) { ${target}.setPosition(${spot}); if(${target}.body) { ${target}.body.reset(${spot}); } } }`;
+}
+
+// what a rule does, with its condition around it
+function compileRule(rule, doc, vars, sceneNames) {
+    const isSelf = !rule.target || rule.target.kind === 'self';
+    const object = doc.objects.find((item) => item.id === (isSelf ? rule.source.ref : rule.target.ref));
+    const target = object && vars.get(object.id);
+    if(!target || (isNumberAction(rule.action) && object.type !== 'text')) {
+        return null;
+    }
+
+    const action = compileAction(rule, object, target, sceneNames, doc, vars);
+    if(!action || !rule.onlyIf) {
+        return action;
+    }
+
+    const { ref, is, value } = rule.onlyIf;
+    const text = doc.objects.find((item) => item.id === ref && item.type === 'text');
+    if(!text) {
+        return null;
+    }
+
+    return `{ if(${NUMBER_IN}(${vars.get(ref)}) ${COMPARES[is] || COMPARES.atLeast} ${num(Number(value) || 0)}) ${action.startsWith('{') ? action : `{ ${action}; }`} }`;
+}
+
+const NUMBER_IN = '\u0001numberIn\u0001';
+const BURST = '\u0001burst\u0001';
+
+const HELPERS = {
+    [NUMBER_IN]: ['numberIn', [
+        '', '// the last number in a text',
+        `const ${NUMBER_IN} = (text) => Number((text.text.match(${LAST_NUMBER}) || [0])[0]);`,
+    ]],
+    [BURST]: ['burst', [
+        '', '// little pieces that fly apart',
+        `const ${BURST} = (object, color) => {`,
+        '\tconst { x, y } = object.getCenter();',
+        '\tconst size = Math.min(Math.max(object.displayWidth, object.displayHeight), this.cameras.main.height * 0.2);',
+        '\tfor(let i = 0; i < 12; i++) {',
+        '\t\tconst way = new Phaser.Math.Vector2().setToPolar(Math.PI * i / 6, size * Phaser.Math.FloatBetween(0.7, 1.6));',
+        '\t\tconst side = size * Phaser.Math.FloatBetween(0.12, 0.3);',
+        '\t\tconst piece = this.add.rectangle(x, y, side, side, color).setDepth(object.depth).setScrollFactor(object.scrollFactorX, object.scrollFactorY);',
+        '\t\tthis.tweens.add({ targets: piece, x: x + way.x, y: y + way.y, angle: 180, alpha: 0, duration: 450, ease: "Cubic.easeOut", onComplete: () => piece.destroy() });',
+        '\t}',
+        '};',
+    ]],
+};
+
+// the helpers the lines call, under names nothing else in the scene has
+function withHelpers(lines, used) {
+    const text = lines.join('\n');
+    const needed = Object.keys(HELPERS).filter((mark) => text.includes(mark));
+    const all = [...needed.flatMap((mark) => HELPERS[mark][1]), ...lines];
+    const names = new Map(needed.map((mark) => [mark, identifier(HELPERS[mark][0], used)]));
+
+    return all.map((line) => needed.reduce((ret, mark) => ret.replaceAll(mark, names.get(mark)), line));
+}
+
+function keptLines(doc, vars) {
+    const texts = doc.objects.filter((object) => object.type === 'text' && object.keepNumber);
+    if(!texts.length) {
+        return [];
+    }
+
+    return ['', '// numbers from the scene before', ...texts.flatMap((object) => {
+        const v = vars.get(object.id);
+
+        return [`if(this.registry.has(${js(object.name)})) {`, `\t${v}.setText(${v}.text.replace(${LAST_NUMBER}, () => this.registry.get(${js(object.name)})));`, '}'];
+    })];
+}
+
+function playSound(url) {
+    return `if(this.cache.audio.exists(${js(url)})) { this.sound.play(${js(url)}); }`;
+}
+
+function compileAction(rule, object, target, sceneNames, doc, vars) {
     const value = rule.value;
     if(SCENE_ACTIONS[rule.action]) {
         return sceneAction(rule, sceneNames);
@@ -585,8 +1074,16 @@ function compileAction(rule, target, sceneNames) {
         case 'show': return `{ ${target}.visible = true; }`;
         case 'hide': return `{ ${target}.visible = false; }`;
         case 'toggle': return `{ ${target}.visible = !${target}.visible; }`;
+        case 'remove': return `{ this.tweens.killTweensOf(${target}); ${target}.destroy(); }`;
+        case 'add':
+        case 'set': return changeNumber(rule, object, target);
+        case 'move': return moveAction(rule, target, doc, vars);
+        case 'burst': return `${BURST}(${target}, ${hexColor(object.fill || object.color)})`;
+        case 'shake': return 'this.cameras.main.shake(180, 0.008)';
+        case 'reset': return 'this.registry.reset()';
         case 'close': return 'this.scene.stop()';
         case 'url': return value ? `window.open(${js(value)}, "_blank")` : null;
+        case 'sound': return value ? `{ ${playSound(value)} }` : null;
         case 'log': return `console.log(${js(value ?? '')})`;
         default: return null;
     }
