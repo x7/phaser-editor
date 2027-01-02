@@ -7,7 +7,7 @@ import { bindPanels, panelsHidden, pickLibrary, showLibrary, togglePanels } from
 import { bindPlayer, isPlaying, startGame, stopGame } from './player.js';
 import { prefs, onPrefs, prefsSections, resetPrefs, setPref, formControls, THEMES } from './prefs.js';
 import { SHORTCUTS, shortcutTable } from './shortcuts.js';
-import { SCENE_SIZES, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, className, emptyScene, followedObject, keyOwner, sceneNamed, SCENE_ACTIONS, ruleRefs, renameRuleRefs } from './shared.js';
+import { SCENE_SIZES, DEFAULT_SETTINGS, DEFAULT_BACKGROUND, className, emptyScene, followedObject, isPlayer, keyOwner, sceneNamed, SCENE_ACTIONS, ruleRefs, renameRuleRefs } from './shared.js';
 import { frameCanvas, resetFrames } from './frames.js';
 import { drawPicture, editPicture } from './draw.js';
 import { makeSound } from './sound-maker.js';
@@ -785,19 +785,40 @@ Object.assign(editor, {
     linksOf(objects) {
         const ids = new Set(objects.map((object) => object.id));
         const has = (end) => Boolean(end) && end.kind === 'object' && ids.has(end.ref);
+        const rules = this.doc.interactions.filter((rule) => has(rule.source) || ruleRefs(rule).some((id) => ids.has(id)));
+        const others = rules.flatMap(ruleRefs).map((id) => this.objectById(id)).filter((object) => object && !ids.has(object.id));
 
         return {
             scene: this.active,
-            rules: this.doc.interactions.filter((rule) => has(rule.source) || ruleRefs(rule).some((id) => ids.has(id))),
+            rules,
+            others: Object.fromEntries(others.map((object) => [object.id, { name: object.name, type: object.type, isPlayer: isPlayer(object) }])),
             lists: this.doc.lists.map((list) => ({ id: list.id, objects: list.objects.filter((id) => ids.has(id)) })).filter((list) => list.objects.length),
         };
     },
 
+    // an object that a rule names and that wasn't copied along. Every scene counts its ids from 1,
+    // so in another scene it's the one with the same name there, or that scene's player
+    standIn(id, links, copies) {
+        if (links.scene === this.active) {
+            return this.objectById(id);
+        }
+        const wanted = links.others && links.others[id];
+        if (!wanted) {
+            return null;
+        }
+        const kind = ({ type }) => (type === 'text' || type === 'point' ? type : 'thing');
+        const pasted = new Set(copies.values());
+        const alike = this.doc.objects.filter((object) => kind(object) === kind(wanted) && !pasted.has(object.id));
+
+        return alike.find((object) => object.name === wanted.name) || (wanted.isPlayer && alike.find(isPlayer)) || null;
+    },
+
+    // returns how many interactions were left out, because what they're about isn't in this scene
     copyLinks(doc, links, copies) {
         const sameScene = links.scene === this.active;
+        let leftOut = 0;
         for (const source of links.rules) {
             const rule = JSON.parse(JSON.stringify(source));
-            const target = rule.target && rule.target.kind === 'object' ? rule.target : null;
             if (!copies.has(rule.source.ref)) {
                 // another object acts on this one: only a cut moves that over, a copy leaves it with the original
                 const moved = links.cut && sameScene && this.objectById(rule.source.ref) && ruleRefs(rule).some((id) => !this.objectById(id));
@@ -807,12 +828,14 @@ Object.assign(editor, {
                 }
                 continue;
             }
-            if (target && !copies.has(target.ref) && !(sameScene && this.objectById(target.ref))) {
+            const refs = ruleRefs(rule).map((id) => [id, copies.get(id) || this.standIn(id, links, copies)?.id]);
+            if (refs.some(([, ref]) => !ref)) {
+                leftOut++;
                 continue;
             }
             rule.id = 'r' + doc.nextId++;
             rule.source.ref = copies.get(rule.source.ref);
-            renameRuleRefs(rule, copies);
+            renameRuleRefs(rule, new Map(refs));
             doc.interactions.push(rule);
         }
         for (const { id, objects } of sameScene ? links.lists : []) {
@@ -821,6 +844,8 @@ Object.assign(editor, {
                 list.objects.push(...objects.map((ref) => copies.get(ref)));
             }
         }
+
+        return leftOut;
     },
 
     insertCopies(objects, links, label, offset = prefs().pasteOffset ?? 10) {
@@ -829,6 +854,7 @@ Object.assign(editor, {
         }
         const taken = this.takenNames();
         const copies = new Map();
+        let leftOut = 0;
         this.change(label, (doc) => {
             for (const source of objects) {
                 const copy = JSON.parse(JSON.stringify(source));
@@ -841,10 +867,13 @@ Object.assign(editor, {
                 copies.set(source.id, copy.id);
             }
             if (links) {
-                this.copyLinks(doc, links, copies);
+                leftOut = this.copyLinks(doc, links, copies);
             }
         });
         this.selectObjects([...copies.values()]);
+        if (leftOut) {
+            this.setStatus(`Pasted without ${plural(leftOut, 'interaction')}, what ${leftOut === 1 ? 'it uses isn\'t' : 'they use isn\'t'} in this scene`, 'error');
+        }
     },
 
     duplicateSelection() {

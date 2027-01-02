@@ -90,6 +90,8 @@ Interactions make a game without writing code. Pick a trigger (mouse enters, lea
 
 **Only if** limits an interaction to when a number in a text is at least, at most or exactly some value, like a door that needs 5 coins. Tick **Kept in the next scene** on a text and its number carries over to texts with the same name in other scenes, until the action *Forget kept numbers* or a reload.
 
+Copy an object into another scene and its interactions come along. They use the objects with the same names there, like that scene's own player and score. An interaction that needs something the scene doesn't have is left out, and the status bar says so.
+
 ## Images and atlases
 
 Click **+** on the Blocks tab, or drop files onto it, to add images to the project. Then drag them into the scene.
